@@ -251,8 +251,17 @@ impl Monitor {
 
     pub fn drive_label(&self, mount: &Path) -> Option<String> {
         let quote = self.drive_quotes.get(mount)?;
+        let Hardware::Drive {
+            model, capacity_gb, ..
+        } = &quote.hardware
+        else {
+            return None;
+        };
+        let Price::Replacement { usd } = &quote.price else {
+            return None;
+        };
         Some(format!(
-            "${:.5}/GB · {} · {}",
+            "Replacement · {model} · ${usd:.2} / {capacity_gb} GB = ${:.5}/GB · {} · {}",
             quote.drive_rate()?,
             quote.source,
             time::OffsetDateTime::from_unix_timestamp(quote.retrieved)
@@ -286,12 +295,24 @@ impl Monitor {
                 .any(|q| q.as_ref().is_none_or(|o| now - o.retrieved > DAY))
     }
 
+    pub fn refresh_due_for(&self, hardware: &[Hardware], now: i64, manual: bool) -> bool {
+        self.refresh_due(now,manual) || hardware.iter().any(|device| {
+            matches!(device, Hardware::Drive {mount,..} if self.drive_quotes.get(mount)
+                .is_none_or(|quote| !device.matches(&quote.hardware) || now - quote.retrieved > DAY))
+        })
+    }
+
     pub fn load_quotes(&mut self, hardware: &[Hardware], path: &Path, now: i64) {
-        if let Ok(bytes) = fs::read(path)
-            && let Ok(Catalog::UsUsd(offers)) = serde_json::from_slice(&bytes)
-        {
-            self.apply_quotes(hardware, offers, now);
+        let mut offers = Vec::new();
+        if hardware.iter().any(|h| matches!(h, Hardware::Mac { .. })) {
+            crate::pricify::add_macs(&mut offers);
         }
+        if let Ok(bytes) = fs::read(path)
+            && let Ok(Catalog::UsUsd(cached)) = serde_json::from_slice(&bytes)
+        {
+            offers.extend(cached);
+        }
+        self.apply_quotes(hardware, offers, now);
     }
 
     pub fn refresh(

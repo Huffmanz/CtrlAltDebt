@@ -428,8 +428,7 @@ impl Desktop {
                                     .hint_text("GB"),
                             );
                             ui.label(format!("GB  =  {}", usd(part.value)));
-                            if !price.usd.trim().is_empty() || !price.capacity_gb.trim().is_empty()
-                            {
+                            if price.has_override() {
                                 ui.weak("Manual · clear both fields to reset");
                             } else if let Some(label) = self.monitor.drive_label(&part.drive) {
                                 ui.weak(label);

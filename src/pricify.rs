@@ -148,7 +148,7 @@ struct MacPair {
     variants: Vec<(String, u32)>,
 }
 
-fn add_macs(offers: &mut Vec<Offer>) {
+pub(crate) fn add_macs(offers: &mut Vec<Offer>) {
     let pairs: Vec<MacPair> =
         serde_json::from_str(include_str!("../catalog/mac.json")).expect("reviewed Mac pairs");
     for pair in pairs {

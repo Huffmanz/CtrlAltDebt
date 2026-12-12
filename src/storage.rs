@@ -36,6 +36,10 @@ pub struct DrivePrice {
 }
 
 impl DrivePrice {
+    pub fn has_override(&self) -> bool {
+        !self.usd.trim().is_empty() || !self.capacity_gb.trim().is_empty()
+    }
+
     fn value_for_bytes(&self, bytes: u64) -> Option<f64> {
         let gb = crate::prices::manual_price(&self.capacity_gb).filter(|gb| *gb > 0.)?;
         let value = bytes as f64 / 1e9 / gb * crate::prices::manual_price(&self.usd)?;
@@ -53,11 +57,7 @@ impl Footprint {
         storage.estimate.partial = self.incomplete;
         for (drive, &bytes) in &self.drives {
             let value = match prices.get(drive) {
-                Some(price)
-                    if !price.usd.trim().is_empty() || !price.capacity_gb.trim().is_empty() =>
-                {
-                    price.value_for_bytes(bytes)
-                }
+                Some(price) if price.has_override() => price.value_for_bytes(bytes),
                 _ => quotes
                     .get(drive)
                     .and_then(|q| q.drive_rate())

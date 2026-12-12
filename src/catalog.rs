@@ -216,7 +216,7 @@ impl Lookup {
     }
 
     fn request(&mut self, monitor: &Monitor, ctx: &egui::Context, manual: bool) {
-        if !monitor.refresh_due(now(), manual) {
+        if !monitor.refresh_due_for(&self.hardware, now(), manual) {
             return;
         }
         if self.hardware.is_empty() {
@@ -235,7 +235,7 @@ impl Lookup {
                 Event::Detected(parts) => {
                     self.hardware = parts;
                     monitor.load_quotes(&self.hardware, &self.path, now());
-                    self.status = "Cached prices";
+                    self.status = "Local prices";
                     self.request(monitor, ui.ctx(), false);
                 }
                 Event::Fetched(response) => {
