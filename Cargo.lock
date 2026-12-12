@@ -323,6 +323,7 @@ dependencies = [
  "libc",
  "mach2",
  "sysinfo",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

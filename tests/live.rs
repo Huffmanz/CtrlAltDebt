@@ -8,6 +8,7 @@ fn process(pid: u32, cpu_ms: u64, mb: u64) -> Reading {
         name: format!("Process {pid}"),
         cpu_time: Some(Duration::from_millis(cpu_ms)),
         ram_bytes: Some(mb * 1_000_000),
+        ram_approximate: false,
     }
 }
 
@@ -149,4 +150,39 @@ fn delayed_samples_contribute_only_their_time_inside_the_window() {
     assert_eq!(monitor.rows()[0].cpu_share, Some(0.8));
     monitor.sample(Duration::from_secs(6), vec![process(1, 4000, 0)]);
     assert_eq!(monitor.rows()[0].cpu_share, Some(0.6));
+}
+
+#[test]
+fn restricted_process_stays_visible_without_borrowing_previous_measurements() {
+    let mut monitor = Monitor::new(8);
+    monitor.set_prices("400", "10");
+    monitor.sample(Duration::ZERO, vec![process(4, 1000, 800)]);
+    monitor.sample(
+        Duration::from_secs(1),
+        vec![
+            Reading {
+                pid: 4,
+                name: "System".into(),
+                started: None,
+                cpu_time: None,
+                ram_bytes: None,
+                ram_approximate: false,
+            },
+            process(10, 0, 200),
+        ],
+    );
+    let row = &monitor.rows()[1];
+    assert_eq!(row.process.name, "System");
+    assert_eq!(row.cpu_share, None);
+    assert_eq!(row.value, None);
+    assert!(row.partial);
+
+    let mut restored = process(4, 2500, 500);
+    restored.ram_approximate = true;
+    monitor.sample(Duration::from_secs(2), vec![restored]);
+    let row = &monitor.rows()[0];
+    assert!(row.process.ram_approximate);
+    assert_eq!(row.ram_usd, Some(5.0));
+    assert_eq!(row.cpu_share, None);
+    assert!(row.partial);
 }

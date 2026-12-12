@@ -7,6 +7,7 @@ pub struct Reading {
     pub name: String,
     pub cpu_time: Option<Duration>,
     pub ram_bytes: Option<u64>,
+    pub ram_approximate: bool,
 }
 
 const WINDOW: Duration = Duration::from_secs(5);

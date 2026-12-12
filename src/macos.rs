@@ -43,6 +43,7 @@ impl Collector {
                         )
                     }),
                     ram_bytes: usage.map(|u| u.ri_phys_footprint),
+                    ram_approximate: false,
                 }
             })
             .collect()
@@ -59,4 +60,8 @@ fn resource_usage(pid: u32) -> Option<libc::rusage_info_v2> {
             libc::proc_pid_rusage(pid as i32, libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast());
         (status == 0).then(|| usage.assume_init())
     }
+}
+
+pub fn logical_cpus() -> std::io::Result<usize> {
+    Ok(std::thread::available_parallelism()?.get())
 }

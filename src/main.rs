@@ -1,4 +1,11 @@
-mod macos;
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod platform;
 
 use ctrl_alt_debt::{Monitor, Reading};
 use eframe::egui::{self, Color32, RichText};
@@ -38,13 +45,13 @@ struct Desktop {
 
 impl Desktop {
     fn new(ctx: egui::Context) -> std::io::Result<Self> {
-        let mut monitor = Monitor::new(thread::available_parallelism()?.get());
+        let mut monitor = Monitor::new(platform::logical_cpus()?);
         let cpu = "400".to_owned();
         let ram = "10".to_owned();
         monitor.set_prices(&cpu, &ram);
         let (tx, snapshots) = sync_channel(1);
         thread::spawn(move || {
-            let mut collector = macos::Collector::new();
+            let mut collector = platform::Collector::new();
             let start = Instant::now();
             loop {
                 let tick = Instant::now();
@@ -102,7 +109,10 @@ impl eframe::App for Desktop {
                 ui.weak("Starting prices are examples. Clear a field to exclude that resource from the ranking.");
             });
             ui.add_space(14.);
-            ui.weak("CPU is a 5-second average across all logical cores. RAM is the latest physical footprint. 1 GB = 1,000 MB.");
+            ui.weak("CPU averages all logical cores over 5 seconds. RAM is physical memory. 1 GB = 1,000 MB.");
+            if self.monitor.rows().iter().any(|row| row.process.ram_approximate) {
+                ui.weak("≈ Approximate RAM includes shared pages.");
+            }
             ui.add_space(6.);
             let rows = self.monitor.rows();
             TableBuilder::new(ui)
@@ -127,7 +137,13 @@ impl eframe::App for Desktop {
                     line.col(|ui| { ui.weak(row.process.pid.to_string()); });
                     line.col(|ui| { ui.monospace(row.cpu_share.map_or_else(|| "—".into(), |v| format!("{:.2}%", v*100.))); });
                     line.col(|ui| { ui.monospace(usd(row.cpu_usd)); });
-                    line.col(|ui| { ui.monospace(row.process.ram_bytes.map_or_else(|| "—".into(), |b| format!("{:.1} MB", b as f64 / 1e6))); });
+                    line.col(|ui| {
+                        let prefix = if row.process.ram_approximate { "≈" } else { "" };
+                        ui.monospace(row.process.ram_bytes.map_or_else(
+                            || "—".into(),
+                            |b| format!("{prefix}{:.1} MB", b as f64 / 1e6),
+                        ));
+                    });
                     line.col(|ui| { ui.monospace(usd(row.ram_usd)); });
                     line.col(|ui| {
                         ui.label(RichText::new(usd(row.value)).monospace().color(MINT).strong());
