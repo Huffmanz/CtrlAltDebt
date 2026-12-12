@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="412" height="264" viewBox="0 0 206 132" fill="none" stroke="#25212d" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round" aria-label="A relaxed little wallet holding a dollar bill">
+<ellipse cx="108" cy="120" rx="64" ry="5" fill="#e9b63c" stroke="none"/>
+<path d="M71 87Q61 110 44 99M117 89Q134 90 141 109" stroke-width="7"/>
+<path d="M48 98Q31 87 29 93Q21 108 34 113Q44 115 48 98ZM136 107Q143 94 157 99Q164 103 160 115L138 116Z" fill="#fffdf2"/>
+<path d="M55 59Q33 49 30 75M142 58Q161 69 169 48" stroke-width="5"/>
+<path d="M33 77Q39 82 33 87Q22 89 19 79Q18 71 26 72Q29 64 34 69Z M164 49Q156 39 164 37Q165 26 171 33Q179 29 180 38Q185 47 174 53Z" fill="#fffef6"/>
+<g transform="rotate(-9 97 61)"><rect x="53" y="29" width="92" height="65" rx="12" fill="#eb694e"/><path d="M62 39H139" stroke-width="6"/>
+<g transform="rotate(18 90 33)"><path d="M73 49L65 8H132L139 49Z" fill="#88e0a0"/><path d="M79 37L76 17H124L128 38" stroke-width="1.6"/><circle cx="101" cy="28" r="13" fill="#bcf6b6" stroke-width="2"/><path d="M106 23 Q96 19 96 25 Q96 28 101 28 Q107 28 106 32 Q105 36 96 33 M101 19 V37" stroke-width="2.3"/></g>
+<rect x="49" y="41" width="97" height="55" rx="11" fill="#ff936f"/><path d="M79 63Q84 56 89 63M102 63Q107 56 112 63" stroke-width="4"/><path d="M84 72Q96 90 108 72Z" fill="#fff"/><path d="M70 70H76M114 70H120" stroke="#e55448" stroke-width="5"/><rect x="128" y="59" width="22" height="17" rx="6" fill="#ffcfad"/><circle cx="136" cy="67" r="2" fill="#25212d"/></g>
+<path d="M184 69L187 77L195 80L187 83L184 91L181 83L173 80L181 77Z" fill="white" stroke-width="2.5"/></svg>

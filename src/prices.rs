@@ -275,6 +275,10 @@ impl Offer {
     }
 
     fn label(&self) -> String {
+        format!("${:.2} · {}", self.rate().unwrap().1, self.basis())
+    }
+
+    fn basis(&self) -> String {
         let kind = match &self.price {
             Price::Replacement { .. } => "Replacement".into(),
             Price::ComparableDrive { model, .. } | Price::ComparableCpu { model, .. } => {
@@ -285,11 +289,7 @@ impl Offer {
         let date = time::OffsetDateTime::from_unix_timestamp(self.retrieved)
             .unwrap()
             .date();
-        format!(
-            "${:.2} · {kind} · {} · {date}",
-            self.rate().unwrap().1,
-            self.source
-        )
+        format!("{kind} · {} · {date}", self.source)
     }
 }
 
@@ -408,6 +408,14 @@ impl Monitor {
                 .ok()?
                 .date()
         ))
+    }
+
+    /// The quoted CPU and RAM rates with their basis, ignoring overrides.
+    pub fn quotes(&self) -> [Option<(f64, String)>; 2] {
+        self.quotes.each_ref().map(|q| {
+            let q = q.as_ref()?;
+            Some((q.rate()?.1, q.basis()))
+        })
     }
 
     pub fn quote_labels(&self) -> [String; 2] {

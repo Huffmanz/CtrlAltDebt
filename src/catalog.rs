@@ -260,7 +260,7 @@ impl Lookup {
                     self.status = monitor
                         .refresh(&self.hardware, &self.path, response, now())
                         .err()
-                        .unwrap_or("Checked");
+                        .unwrap_or("Up to date");
                 }
             }
         }
@@ -268,10 +268,16 @@ impl Lookup {
 
     pub fn controls(&mut self, ui: &mut egui::Ui, monitor: &mut Monitor) {
         if ui
-            .add_enabled(self.pending.is_none(), egui::Button::new("Refresh Prices"))
+            .add_enabled(
+                self.pending.is_none(),
+                egui::Button::new(egui::RichText::new("Refresh Prices").strong()),
+            )
             .clicked()
         {
             self.request(monitor, ui.ctx(), true);
+        }
+        if self.pending.is_some() {
+            ui.spinner();
         }
         ui.weak(self.status);
     }
