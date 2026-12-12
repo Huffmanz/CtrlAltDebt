@@ -351,3 +351,43 @@ fn fresh_exact_drive_survives_a_comparable_and_offline_restart() {
             .contains("Comparable · OTHER")
     );
 }
+
+#[test]
+fn offline_drives_keep_their_own_quotes_and_reject_older_responses() {
+    let drive = |model: &str, mount: &str| Hardware::Drive {
+        model: model.into(),
+        media: "SSD".into(),
+        interface: "NVME".into(),
+        capacity_gb: 1000,
+        mount: mount.into(),
+    };
+    let parts = [drive("A", "C:/"), drive("OEM", "D:/")];
+    let quote = |model, usd, retrieved| Offer {
+        hardware: drive(model, ""),
+        price: Price::Replacement { usd },
+        source: "Retailer".into(),
+        retrieved,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("prices.json");
+    let mut m = Monitor::new(1);
+    m.refresh(
+        &parts,
+        &path,
+        Ok(vec![
+            quote("A", 50., NOW),
+            quote("B", 80., NOW),
+            quote("C", 110., NOW),
+        ]),
+        NOW,
+    )
+    .unwrap();
+    let mount = std::path::Path::new("D:/");
+    let label = m.drive_label(mount).unwrap();
+    assert!(label.contains("Comparable · B"), "{label}");
+    let mut offline = Monitor::new(1);
+    offline.load_quotes(&parts, &path, NOW);
+    assert_eq!(offline.drive_label(mount).unwrap(), label);
+    offline.apply_quotes(&parts, vec![quote("OEM", 200., NOW - 10)], NOW);
+    assert_eq!(offline.drive_label(mount).unwrap(), label);
+}

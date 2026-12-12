@@ -181,17 +181,21 @@ impl Hardware {
 }
 
 impl Offer {
-    fn priority(&self, now: i64) -> (bool, i64, bool) {
-        let comparable = match (&self.hardware, &self.price) {
+    fn valid_at(&self, now: i64) -> bool {
+        !self.source.trim().is_empty() && (1..=now).contains(&self.retrieved)
+    }
+
+    fn is_comparable(&self) -> bool {
+        match (&self.hardware, &self.price) {
             (_, Price::ComparableDrive { .. } | Price::ComparableCpu { .. }) => true,
             (Hardware::Mac { ram_gb, .. }, Price::StorageUpgrade(pair)) => *ram_gb != pair.ram_gb,
             _ => false,
-        };
-        (
-            now - self.retrieved <= DAY && !comparable,
-            self.retrieved,
-            !comparable,
-        )
+        }
+    }
+
+    fn drive_priority(&self, now: i64) -> (bool, i64, bool) {
+        let exact = !self.is_comparable();
+        (now - self.retrieved <= DAY && exact, self.retrieved, exact)
     }
 
     fn rate(&self) -> Option<(Resource, f64)> {
@@ -290,16 +294,26 @@ impl Offer {
 }
 
 impl Monitor {
-    pub fn apply_quotes(&mut self, hardware: &[Hardware], offers: Vec<Offer>, now: i64) -> bool {
-        let mut matched = false;
-        let mut best: [Option<Offer>; 2] = [None, None];
-        let mut offers = offers;
-        offers.retain(|o| !o.source.trim().is_empty() && (1..=now).contains(&o.retrieved));
+    pub fn apply_quotes(
+        &mut self,
+        hardware: &[Hardware],
+        mut offers: Vec<Offer>,
+        now: i64,
+    ) -> bool {
+        offers.retain(|o| o.valid_at(now));
         let proxies: Vec<_> = hardware
             .iter()
             .filter_map(|device| device.comparable_drive(&offers))
             .collect();
-        for offer in offers.into_iter().chain(proxies) {
+        offers.extend(proxies);
+        self.apply_matches(hardware, offers, now)
+    }
+
+    fn apply_matches(&mut self, hardware: &[Hardware], offers: Vec<Offer>, now: i64) -> bool {
+        let mut best: [Option<Offer>; 2] = [None, None];
+        let mut drives = std::collections::HashMap::new();
+        let priority = |o: &Offer| (now - o.retrieved <= DAY, !o.is_comparable(), o.retrieved);
+        for offer in offers {
             if !hardware.iter().any(|h| h.matches(&offer.hardware)) {
                 continue;
             }
@@ -310,13 +324,15 @@ impl Monitor {
                 for device in hardware {
                     if let Some(mount) = device.mount()
                         && device.holds(&offer.hardware)
-                        && self
-                            .drive_quotes
-                            .get(mount)
-                            .is_none_or(|old| old.priority(now) <= offer.priority(now))
+                        && self.drive_quotes.get(mount).is_none_or(|old| {
+                            old.retrieved <= offer.retrieved
+                                && old.drive_priority(now) <= offer.drive_priority(now)
+                        })
+                        && drives.get(mount).is_none_or(|old: &Offer| {
+                            old.drive_priority(now) < offer.drive_priority(now)
+                        })
                     {
-                        self.drive_quotes.insert(mount.to_owned(), offer.clone());
-                        matched = true;
+                        drives.insert(mount.to_owned(), offer.clone());
                     }
                 }
                 continue;
@@ -330,11 +346,13 @@ impl Monitor {
             }
             if best[slot]
                 .as_ref()
-                .is_none_or(|old| offer.priority(now) > old.priority(now))
+                .is_none_or(|old| priority(&offer) > priority(old))
             {
                 best[slot] = Some(offer);
             }
         }
+        let mut matched = !drives.is_empty();
+        self.drive_quotes.extend(drives);
         for (slot, candidate) in best.into_iter().enumerate() {
             let Some(offer) = candidate else { continue };
             self.quotes[slot] = Some(offer);
@@ -369,11 +387,11 @@ impl Monitor {
                     capacity_gb,
                 },
             ) => format!("Comparable · {model} · ${usd:.2} / {capacity_gb} GB"),
-            (Hardware::Mac { ram_gb, .. }, Price::StorageUpgrade(pair)) => {
-                let kind = if *ram_gb == pair.ram_gb {
-                    "Upgrade"
-                } else {
+            (Hardware::Mac { .. }, Price::StorageUpgrade(pair)) => {
+                let kind = if quote.is_comparable() {
                     "Comparable upgrade"
+                } else {
+                    "Upgrade"
                 };
                 format!(
                     "{kind} · {} GB RAM · (${:.2} − ${:.2}) / ({} − {}) GB",
@@ -438,7 +456,9 @@ impl Monitor {
         {
             offers.extend(cached);
         }
-        self.apply_quotes(hardware, offers, now);
+        // Saved matches are not a representative market sample.
+        offers.retain(|o| o.valid_at(now));
+        self.apply_matches(hardware, offers, now);
     }
 
     pub fn refresh(
