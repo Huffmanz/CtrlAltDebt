@@ -1,12 +1,16 @@
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 #[derive(Default)]
 pub struct Footprint {
-    pub drives: BTreeMap<String, u64>,
+    pub drives: BTreeMap<PathBuf, u64>,
     pub incomplete: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 pub struct Estimate {
     pub value: Option<f64>,
     pub partial: bool,
@@ -15,13 +19,12 @@ pub struct Estimate {
 #[derive(Default)]
 pub struct Storage {
     pub bytes: Option<u64>,
-    pub value: Option<f64>,
-    pub partial: bool,
+    pub estimate: Estimate,
     pub drives: Vec<Contribution>,
 }
 
 pub struct Contribution {
-    pub drive: String,
+    pub drive: PathBuf,
     pub bytes: u64,
     pub value: Option<f64>,
 }
@@ -32,25 +35,27 @@ pub struct DrivePrice {
     pub capacity_gb: String,
 }
 
+impl DrivePrice {
+    fn value_for_bytes(&self, bytes: u64) -> Option<f64> {
+        let gb = super::price(&self.capacity_gb).filter(|gb| *gb > 0.)?;
+        let value = bytes as f64 / 1e9 / gb * super::price(&self.usd)?;
+        value.is_finite().then_some(value)
+    }
+}
+
 impl Footprint {
-    pub(crate) fn price(&self, prices: &HashMap<String, DrivePrice>) -> Storage {
-        let mut storage = Storage {
-            partial: self.incomplete,
-            ..Default::default()
-        };
+    pub(crate) fn price(&self, prices: &HashMap<PathBuf, DrivePrice>) -> Storage {
+        let mut storage = Storage::default();
+        storage.estimate.partial = self.incomplete;
         for (drive, &bytes) in &self.drives {
             let value = prices
                 .get(drive)
-                .and_then(|price| {
-                    let gb = super::price(&price.capacity_gb).filter(|gb| *gb > 0.)?;
-                    Some(bytes as f64 / 1e9 / gb * super::price(&price.usd)?)
-                })
-                .filter(|v| v.is_finite());
+                .and_then(|price| price.value_for_bytes(bytes));
             *storage.bytes.get_or_insert(0) += bytes;
             if let Some(amount) = value {
-                *storage.value.get_or_insert(0.) += amount;
+                *storage.estimate.value.get_or_insert(0.) += amount;
             } else {
-                storage.partial = true;
+                storage.estimate.partial = true;
             }
             storage.drives.push(Contribution {
                 drive: drive.clone(),
@@ -61,12 +66,6 @@ impl Footprint {
         storage
     }
 }
-
-use std::{
-    collections::HashSet,
-    fs, io,
-    path::{Path, PathBuf},
-};
 
 fn excluded(path: &Path) -> bool {
     let name = path
@@ -161,7 +160,24 @@ impl Footprint {
     pub fn scan(roots: &[PathBuf]) -> Self {
         let mut result = Self::default();
         let mut seen = HashSet::new();
-        let mut pending = roots.to_vec();
+        // A manually entered descendant must obey the same exclusions as a walk.
+        let mut pending = Vec::new();
+        for root in roots {
+            if root
+                .ancestors()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .any(|p| {
+                    !p.as_os_str().is_empty()
+                        && (excluded(p) || p.symlink_metadata().map_or(true, |m| link(&m)))
+                })
+            {
+                result.incomplete = true;
+            } else {
+                pending.push(root.clone());
+            }
+        }
         while let Some(path) = pending.pop() {
             let mut visit = || -> io::Result<()> {
                 let metadata = path.symlink_metadata()?;
@@ -175,7 +191,7 @@ impl Footprint {
                     return Ok(());
                 }
                 let entries = fs::read_dir(&path)?;
-                let drive = volume(&path)?.to_string_lossy().into_owned();
+                let drive = volume(&path)?;
                 let bytes = result.drives.entry(drive).or_default();
                 for entry in entries {
                     let Ok((child, metadata)) = entry.and_then(|e| Ok((e.path(), e.metadata()?)))

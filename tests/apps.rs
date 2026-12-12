@@ -133,7 +133,7 @@ fn cached_install_bytes_are_repriced_per_drive_before_rounding() {
     monitor.set_prices("", "1");
     let sample = || vec![process(1, "/A.app/Contents/A", 0, 4)];
     monitor.sample(Duration::ZERO, sample());
-    assert_eq!(monitor.apps()[0].storage.value, None);
+    assert_eq!(monitor.apps()[0].storage.estimate.value, None);
     monitor.set_footprint(
         "/A.app",
         Footprint {
@@ -141,16 +141,37 @@ fn cached_install_bytes_are_repriced_per_drive_before_rounding() {
             incomplete: false,
         },
     );
-    monitor.set_drive_price("SSD", "100", "500");
-    monitor.set_drive_price("HDD", "50", "1000");
+    monitor.set_drive_price(
+        "SSD".into(),
+        ctrl_alt_debt::DrivePrice {
+            usd: "100".into(),
+            capacity_gb: "500".into(),
+        },
+    );
+    monitor.set_drive_price(
+        "HDD".into(),
+        ctrl_alt_debt::DrivePrice {
+            usd: "50".into(),
+            capacity_gb: "1000".into(),
+        },
+    );
     monitor.sample(Duration::from_secs(1), sample());
     let app = &monitor.apps()[0];
     assert_eq!(app.storage.bytes, Some(100_000_000));
-    assert_eq!(format!("{:.3}", app.storage.value.unwrap()), "0.008");
+    assert_eq!(
+        format!("{:.3}", app.storage.estimate.value.unwrap()),
+        "0.008"
+    );
     assert_eq!(format!("{:.3}", app.combined.value.unwrap()), "0.012");
-    monitor.set_drive_price("HDD", "50", "0");
-    assert!(monitor.apps()[0].storage.partial);
-    assert_eq!(monitor.apps()[0].storage.value, Some(0.004));
+    monitor.set_drive_price(
+        "HDD".into(),
+        ctrl_alt_debt::DrivePrice {
+            usd: "50".into(),
+            capacity_gb: "0".into(),
+        },
+    );
+    assert!(monitor.apps()[0].storage.estimate.partial);
+    assert_eq!(monitor.apps()[0].storage.estimate.value, Some(0.004));
 }
 
 #[test]
@@ -166,7 +187,13 @@ fn completeness_depends_on_the_active_sort() {
             process(3, "/C.app/Contents/C", 0, 500),
         ],
     );
-    monitor.set_drive_price("SSD", "100", "100");
+    monitor.set_drive_price(
+        "SSD".into(),
+        ctrl_alt_debt::DrivePrice {
+            usd: "100".into(),
+            capacity_gb: "100".into(),
+        },
+    );
     for (id, bytes, incomplete) in [("/A.app", 50_000_000_000, true), ("/B.app", 0, false)] {
         monitor.set_footprint(
             id,
@@ -189,24 +216,81 @@ fn completeness_depends_on_the_active_sort() {
 #[test]
 fn assigned_folders_only_count_install_files_once() {
     use std::fs;
-    let root = std::env::temp_dir().join(format!("ctrl-alt-debt-{}", std::process::id()));
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("ctrl-alt-debt-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     for dir in ["bin", "Saves", "Mods", "Cache", "Documents", "User Data"] {
         fs::create_dir(root.join(dir)).unwrap();
         fs::write(root.join(dir).join("file"), b"abc").unwrap();
     }
+    fs::create_dir_all(root.join("Mods/Pack")).unwrap();
+    fs::write(root.join("Mods/Pack/extra"), b"ignored").unwrap();
     fs::write(root.join("game.sav"), b"ignored").unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::symlink(root.join("bin/file"), root.join("link")).unwrap();
+    {
+        std::os::unix::fs::symlink(root.join("bin/file"), root.join("link")).unwrap();
+        std::os::unix::fs::symlink(root.join("Mods"), root.join("alias")).unwrap();
+    }
     let mut monitor = Monitor::new(1);
     monitor.sample(Duration::ZERO, vec![process(1, "/A.app/Contents/A", 0, 1)]);
     monitor.set_footprint(
         "/A.app",
-        Footprint::scan(&[root.join("bin"), root.clone(), root.join("missing")]),
+        Footprint::scan(&[
+            root.join("bin"),
+            root.clone(),
+            root.join("Mods/Pack"),
+            #[cfg(unix)]
+            root.join("alias/Pack"),
+            root.join("missing"),
+        ]),
     );
     fs::remove_dir_all(root).unwrap();
+    let drive = monitor.apps()[0].storage.drives[0].drive.clone();
+    monitor.set_drive_price(
+        drive,
+        ctrl_alt_debt::DrivePrice {
+            usd: "100".into(),
+            capacity_gb: "500".into(),
+        },
+    );
     let storage = &monitor.apps()[0].storage;
     assert_eq!(storage.bytes, Some(3));
     assert_eq!(storage.drives.len(), 1);
-    assert!(storage.partial);
+    assert!(storage.estimate.partial);
+}
+
+#[test]
+fn clearing_the_selected_install_keeps_details_below_complete_rows() {
+    let mut monitor = Monitor::new(1);
+    monitor.set_prices("", "1");
+    monitor.sample(
+        Duration::ZERO,
+        vec![
+            process(1, "/A.app/Contents/A", 0, 500),
+            process(2, "/B.app/Contents/B", 0, 100),
+        ],
+    );
+    monitor.set_drive_price(
+        "SSD".into(),
+        ctrl_alt_debt::DrivePrice {
+            usd: "100".into(),
+            capacity_gb: "100".into(),
+        },
+    );
+    for id in ["/A.app", "/B.app"] {
+        monitor.set_footprint(
+            id,
+            Footprint {
+                drives: [("SSD".into(), 100)].into(),
+                incomplete: false,
+            },
+        );
+    }
+    monitor.set_ranking(ctrl_alt_debt::Ranking::Combined);
+    monitor.toggle(0);
+    monitor.set_footprint("/A.app", Footprint::default());
+    assert_eq!(monitor.selected().unwrap().name, "A");
+    assert_eq!(monitor.visible_apps()[0].name, "B");
 }

@@ -1,13 +1,16 @@
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
 mod storage;
 pub use storage::*;
+
 fn price(text: &str) -> Option<f64> {
     text.trim()
         .parse::<f64>()
         .ok()
         .filter(|p| p.is_finite() && *p >= 0.0)
 }
-use std::collections::{HashMap, VecDeque};
-use std::time::Duration;
 
 pub enum Origin {
     Unknown,
@@ -94,9 +97,22 @@ impl Usage {
             || (ram.is_some() && self.ram_bytes.is_none());
     }
 
-    fn rank(&self, other: &Self) -> std::cmp::Ordering {
-        self.partial
-            .cmp(&other.partial)
+    pub fn estimate(&self) -> Estimate {
+        Estimate {
+            value: self.value,
+            partial: self.partial,
+        }
+    }
+}
+
+impl Estimate {
+    fn incomplete(self) -> bool {
+        self.partial || self.value.is_none()
+    }
+
+    fn rank(self, other: Self) -> std::cmp::Ordering {
+        self.incomplete()
+            .cmp(&other.incomplete())
             .then_with(|| other.value.partial_cmp(&self.value).unwrap())
     }
 }
@@ -111,6 +127,14 @@ pub struct App {
 }
 
 impl App {
+    fn estimate(&self, ranking: Ranking) -> Estimate {
+        match ranking {
+            Ranking::Live => self.usage.estimate(),
+            Ranking::Storage => self.storage.estimate,
+            Ranking::Combined => self.combined,
+        }
+    }
+
     fn aggregate(&mut self) {
         self.processes.sort_by_key(|row| row.process.pid);
         // All valid intervals end at this snapshot. Use the longest observed
@@ -200,7 +224,7 @@ pub enum Ranking {
 pub struct Monitor {
     ranking: Ranking,
     footprints: HashMap<String, Footprint>,
-    drive_prices: HashMap<String, DrivePrice>,
+    drive_prices: HashMap<PathBuf, DrivePrice>,
     filter: String,
     selection: Option<(String, usize)>,
     logical_cpus: usize,
@@ -239,13 +263,13 @@ impl Monitor {
     pub fn set_ranking(&mut self, ranking: Ranking) {
         self.ranking = ranking;
         self.rank();
-        if let Some((id, index)) = &mut self.selection {
-            *index = self
+        if let Some((id, _)) = self.selection.take() {
+            self.selection = self
                 .apps
                 .iter()
-                .filter(|a| a.name.to_lowercase().contains(&self.filter))
-                .position(|a| a.id == *id)
-                .unwrap_or(0);
+                .filter(|app| self.matches(app))
+                .position(|app| app.id == id)
+                .map(|index| (id, index));
         }
     }
 
@@ -258,18 +282,12 @@ impl Monitor {
         self.rank();
     }
 
-    pub fn drive_price(&self, drive: &str) -> Option<&DrivePrice> {
+    pub fn drive_price(&self, drive: &Path) -> Option<&DrivePrice> {
         self.drive_prices.get(drive)
     }
 
-    pub fn set_drive_price(&mut self, drive: &str, usd: &str, capacity_gb: &str) {
-        self.drive_prices.insert(
-            drive.into(),
-            DrivePrice {
-                usd: usd.into(),
-                capacity_gb: capacity_gb.into(),
-            },
-        );
+    pub fn set_drive_price(&mut self, drive: PathBuf, price: DrivePrice) {
+        self.drive_prices.insert(drive, price);
         self.rank();
     }
 
@@ -372,7 +390,14 @@ impl Monitor {
             && let Some(pos) = rows.iter().position(|app| app.id == *id)
         {
             let selected = rows.remove(pos);
-            rows.insert((*index).min(rows.len()), selected);
+            // Keep the open row stable within its completeness group.
+            let boundary = rows.partition_point(|app| !app.estimate(self.ranking).incomplete());
+            let target = if selected.estimate(self.ranking).incomplete() {
+                (*index).clamp(boundary, rows.len())
+            } else {
+                (*index).min(boundary)
+            };
+            rows.insert(target, selected);
         }
         rows
     }
@@ -398,33 +423,24 @@ impl Monitor {
             app.usage.price(self.cpu_price, self.ram_price);
             app.usage.partial = app.processes.iter().any(|row| row.usage.partial);
             let live = app.usage.value;
-            let storage = app.storage.value;
+            let storage = app.storage.estimate.value;
             app.combined = Estimate {
                 value: live.zip(storage).map(|(a, b)| a + b).or(live).or(storage),
                 partial: app.usage.partial
-                    || app.storage.partial
+                    || app.storage.estimate.partial
                     || live.is_none()
                     || storage.is_none(),
             };
         }
         self.unmatched.sort_by(|a, b| {
             a.usage
-                .rank(&b.usage)
+                .estimate()
+                .rank(b.usage.estimate())
                 .then(a.process.pid.cmp(&b.process.pid))
         });
-        let key = |app: &App| match self.ranking {
-            Ranking::Live => (app.usage.partial, app.usage.value),
-            Ranking::Storage => (
-                app.storage.partial || app.storage.value.is_none(),
-                app.storage.value,
-            ),
-            Ranking::Combined => (app.combined.partial, app.combined.value),
-        };
         self.apps.sort_by(|a, b| {
-            let (pa, va) = key(a);
-            let (pb, vb) = key(b);
-            pa.cmp(&pb)
-                .then_with(|| vb.partial_cmp(&va).unwrap())
+            a.estimate(self.ranking)
+                .rank(b.estimate(self.ranking))
                 .then(a.id.cmp(&b.id))
         });
     }

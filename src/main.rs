@@ -314,10 +314,10 @@ impl Desktop {
                     line.col(|ui| {
                         ui.monospace(usd(usage.ram_usd));
                     });
-                    line.col(|ui| amount(ui, usage.value, usage.partial));
+                    line.col(|ui| amount(ui, usage.estimate()));
                     if let Item::App(_, app, _) = rows[line.index()] {
-                        line.col(|ui| amount(ui, app.storage.value, app.storage.partial));
-                        line.col(|ui| amount(ui, app.combined.value, app.combined.partial));
+                        line.col(|ui| amount(ui, app.storage.estimate));
+                        line.col(|ui| amount(ui, app.combined));
                     }
                     if let Item::App(index, _, _) = rows[line.index()]
                         && line.response().clicked()
@@ -361,9 +361,9 @@ impl Desktop {
                 );
                 ui.horizontal(|ui| {
                     ui.label(format!("Installation   {size}"));
-                    amount(ui, app.storage.value, app.storage.partial);
+                    amount(ui, app.storage.estimate);
                     ui.label("Combined");
-                    amount(ui, app.combined.value, app.combined.partial);
+                    amount(ui, app.combined);
                 });
                 for part in &app.storage.drives {
                     let mut price = self
@@ -373,7 +373,7 @@ impl Desktop {
                         .unwrap_or_default();
                     ui.push_id(&part.drive, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.strong(&part.drive);
+                            ui.strong(part.drive.display().to_string());
                             ui.label(format!("{} bytes  ·  Drive $", part.bytes));
                             let cost = ui.add(
                                 egui::TextEdit::singleline(&mut price.usd)
@@ -444,13 +444,13 @@ impl Desktop {
             self.monitor.set_footprint(&id, Footprint::default());
         }
         if let Some((drive, price)) = edit {
-            self.monitor
-                .set_drive_price(&drive, &price.usd, &price.capacity_gb);
+            self.monitor.set_drive_price(drive, price);
         }
     }
 }
 
-fn amount(ui: &mut egui::Ui, value: Option<f64>, partial: bool) {
+fn amount(ui: &mut egui::Ui, estimate: ctrl_alt_debt::Estimate) {
+    let ctrl_alt_debt::Estimate { value, partial } = estimate;
     ui.label(RichText::new(usd(value)).monospace().color(MINT).strong());
     if partial && value.is_some() {
         ui.colored_label(Color32::LIGHT_YELLOW, "Partial");
