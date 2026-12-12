@@ -33,7 +33,7 @@ struct Interval {
 struct CpuWindow(VecDeque<Interval>);
 
 impl CpuWindow {
-    fn push(&mut self, now: Duration, elapsed: Duration, share: f64) -> f64 {
+    fn push(&mut self, now: Duration, elapsed: Duration, share: f64) -> (f64, f64) {
         self.0.push_back(Interval {
             start: now - elapsed,
             end: now,
@@ -50,11 +50,12 @@ impl CpuWindow {
             used += sample.share * seconds;
             total += seconds;
         }
-        used / total
+        (used / total, total)
     }
 }
 
 pub struct Row {
+    sampled_seconds: f64,
     pub process: Reading,
     pub usage: Usage,
 }
@@ -99,6 +100,29 @@ pub struct App {
     pub usage: Usage,
 }
 
+impl App {
+    fn aggregate(&mut self) {
+        self.processes.sort_by_key(|row| row.process.pid);
+        // All valid intervals end at this snapshot. Use the longest observed
+        // span so a newly started helper contributes only its time in it.
+        let seconds = self
+            .processes
+            .iter()
+            .map(|row| row.sampled_seconds)
+            .fold(0.0, f64::max);
+        for row in &mut self.processes {
+            if let Some(share) = &mut row.usage.cpu_share {
+                *share *= row.sampled_seconds / seconds;
+                *self.usage.cpu_share.get_or_insert(0.0) += *share;
+            }
+            if let Some(bytes) = row.usage.ram_bytes {
+                *self.usage.ram_bytes.get_or_insert(0) += bytes;
+                self.usage.ram_approximate |= row.usage.ram_approximate;
+            }
+        }
+    }
+}
+
 fn owners(readings: &[Reading]) -> HashMap<u32, (String, String)> {
     let mut result = HashMap::new();
     let mut windows = HashMap::new();
@@ -135,6 +159,11 @@ fn owners(readings: &[Reading]) -> HashMap<u32, (String, String)> {
             let (image, parent, started) = current;
             if let Some(name) = visible.get(image) {
                 result.insert(pid, (image.clone(), name.clone()));
+                break;
+            }
+            // A shared directory and parent alone can also describe an
+            // unrelated utility launched by the app (especially in System32).
+            if !image.ends_with("helper.exe") && !image.ends_with("crashpad_handler.exe") {
                 break;
             }
             let Some((ancestor, next, created)) = windows.get(parent) else {
@@ -214,6 +243,7 @@ impl Monitor {
                 ram_approximate: process.ram_approximate,
                 ..Usage::default()
             };
+            let mut sampled_seconds = 0.0;
             if let (Some(start), Some(time)) = (process.started, process.cpu_time) {
                 let key = (process.pid, start);
                 let mut history = CpuWindow::default();
@@ -223,11 +253,17 @@ impl Monitor {
                     let share =
                         used.as_secs_f64() / interval.as_secs_f64() / self.logical_cpus as f64;
                     history = window;
-                    Some(history.push(now, interval, share.min(1.0)))
+                    let (average, seconds) = history.push(now, interval, share.min(1.0));
+                    sampled_seconds = seconds;
+                    Some(average)
                 });
                 self.history.insert(key, (time, history));
             }
-            let row = Row { process, usage };
+            let row = Row {
+                process,
+                usage,
+                sampled_seconds,
+            };
             if let Some((id, name)) = owners.remove(&row.process.pid) {
                 let app = apps.entry(id.clone()).or_insert_with(|| App {
                     id,
@@ -242,16 +278,7 @@ impl Monitor {
         }
         self.apps = apps.into_values().collect();
         for app in &mut self.apps {
-            app.processes.sort_by_key(|row| row.process.pid);
-            for row in &app.processes {
-                if let Some(share) = row.usage.cpu_share {
-                    *app.usage.cpu_share.get_or_insert(0.0) += share;
-                }
-                if let Some(bytes) = row.usage.ram_bytes {
-                    *app.usage.ram_bytes.get_or_insert(0) += bytes;
-                    app.usage.ram_approximate |= row.usage.ram_approximate;
-                }
-            }
+            app.aggregate();
         }
         if self.selected().is_none() {
             self.selection = None;

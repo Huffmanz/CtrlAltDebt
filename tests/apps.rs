@@ -53,13 +53,14 @@ fn windows_groups_by_window_owner_path_and_related_helpers() {
             windows(2, r"C:\Editor\Helper.exe", 1, false),
             windows(3, r"c:\editor\editor.exe", 1, false),
             windows(4, r"C:\Tools\Editor.exe", 1, false),
+            windows(6, r"C:\Editor\Utility.exe", 1, false),
             windows(5, r"C:\Windows\System32\service.exe", 0, false),
         ],
     );
     assert_eq!(monitor.apps().len(), 1);
     assert_eq!(monitor.apps()[0].name, "Editor");
     assert_eq!(monitor.apps()[0].usage.ram_bytes, Some(300_000_000));
-    assert_eq!(monitor.unmatched().len(), 2);
+    assert_eq!(monitor.unmatched().len(), 3);
 }
 
 #[test]
@@ -110,4 +111,18 @@ fn filtered_selection_stays_in_place_with_fresh_details_while_others_reorder() {
     monitor.toggle(0);
     monitor.sample(Duration::from_secs(2), vec![]);
     assert!(monitor.selected().is_none());
+}
+
+#[test]
+fn staggered_helpers_share_one_cpu_window() {
+    let mut monitor = Monitor::new(1);
+    monitor.set_prices("400", "");
+    let main = |ms| process(1, "/A.app/Contents/A", ms, 0);
+    let helper = |ms| process(2, "/A.app/Contents/Helper", ms, 0);
+    monitor.sample(Duration::ZERO, vec![main(0)]);
+    monitor.sample(Duration::from_secs(4), vec![main(4000), helper(0)]);
+    monitor.sample(Duration::from_secs(5), vec![main(4000), helper(1000)]);
+    let app = &monitor.apps()[0];
+    assert_eq!(app.usage.cpu_usd, Some(400.0));
+    assert_eq!(app.processes[1].usage.cpu_usd, Some(80.0));
 }
