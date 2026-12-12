@@ -17,7 +17,7 @@ use egui_extras::{Column, TableBuilder};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::mpsc::{Receiver, sync_channel},
+    sync::mpsc::{self, Receiver, sync_channel},
     thread,
     time::{Duration, Instant},
 };
@@ -41,6 +41,7 @@ fn main() -> eframe::Result {
 
 struct Desktop {
     installs: HashMap<String, Install>,
+    scanner: Scanner,
     monitor: Monitor,
     lookup: catalog::Lookup,
     snapshots: Receiver<(Duration, Vec<Reading>)>,
@@ -57,6 +58,7 @@ impl Desktop {
     fn new(ctx: egui::Context) -> std::io::Result<Self> {
         let monitor = Monitor::new(platform::logical_cpus()?);
         let lookup = catalog::Lookup::new(&ctx);
+        let scanner = Scanner::new(ctx.clone())?;
         let (tx, snapshots) = sync_channel(1);
         thread::spawn(move || {
             let mut collector = platform::Collector::new();
@@ -73,6 +75,7 @@ impl Desktop {
         });
         Ok(Self {
             installs: HashMap::new(),
+            scanner,
             monitor,
             snapshots,
             filter: String::new(),
@@ -95,6 +98,12 @@ impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         while let Ok((time, readings)) = self.snapshots.try_recv() {
             self.monitor.sample(time, readings);
+        }
+        for (id, roots) in self.monitor.take_install_scans() {
+            let install = self.installs.entry(id).or_default();
+            // Replacing the receiver discards any result for the previous roots.
+            install.scan = (!roots.is_empty()).then(|| self.scanner.scan(roots));
+            install.error = false;
         }
         for (id, install) in &mut self.installs {
             if let Some(rx) = &install.scan {
@@ -603,11 +612,12 @@ impl Desktop {
                             )
                         });
                         line.col(|ui| {
-                            theme::value(
-                                ui,
-                                app.storage.estimate,
-                                scale.filter(|_| ranking == Ranking::Storage),
-                            )
+                            if let Some(bytes) = app.storage.bytes && app.storage.estimate.value.is_none() {
+                                ui.weak(format!("{:.2} GB{}",bytes as f64 / 1e9,if app.storage.estimate.partial {"*"} else {""}))
+                                    .on_hover_text("Storage price unavailable. Select the app to see drive prices.");
+                            } else {
+                                theme::value(ui,app.storage.estimate,scale.filter(|_| ranking == Ranking::Storage));
+                            }
                         });
                     } else {
                         line.col(|ui| amount(ui, usage.estimate()));
@@ -670,6 +680,37 @@ impl Desktop {
     }
 }
 
+struct Scan {
+    roots: Vec<PathBuf>,
+    result: mpsc::SyncSender<Footprint>,
+}
+
+// Serialize walks so a snapshot with many newly recognized apps doesn't
+// launch a thread and compete for disk access for each one.
+struct Scanner(mpsc::Sender<Scan>);
+
+impl Scanner {
+    fn new(ctx: egui::Context) -> std::io::Result<Self> {
+        let (tx, rx) = mpsc::channel::<Scan>();
+        thread::Builder::new()
+            .name("install scans".into())
+            .spawn(move || {
+                for scan in rx {
+                    let _ = scan.result.send(Footprint::scan(&scan.roots));
+                    ctx.request_repaint();
+                }
+            })?;
+        Ok(Self(tx))
+    }
+
+    fn scan(&self, roots: Vec<PathBuf>) -> Receiver<Footprint> {
+        let (result, rx) = sync_channel(1);
+        // A disconnected worker also disconnects this result receiver.
+        let _ = self.0.send(Scan { roots, result });
+        rx
+    }
+}
+
 #[derive(Default)]
 struct Install {
     paths: String,
@@ -713,7 +754,7 @@ impl Desktop {
         };
         let install = self.installs.entry(app.id.clone()).or_default();
         let mut edit = None;
-        let mut clear = false;
+        let mut assignment = None;
         egui::ScrollArea::vertical()
             .id_salt(("details", &app.id))
             .max_height(ui.available_height())
@@ -727,7 +768,13 @@ impl Desktop {
                             .on_hover_text(format!("{bytes} bytes"));
                         amount(ui, app.storage.estimate);
                     } else {
-                        ui.weak("No install folder assigned");
+                        ui.weak(if install.scan.is_some() {
+                            "Scanning…"
+                        } else if install.error {
+                            "Scan unavailable"
+                        } else {
+                            "No install folder assigned"
+                        });
                     }
                 });
                 if app.storage.estimate.value.is_some() && app.usage.value.is_some() {
@@ -770,6 +817,10 @@ impl Desktop {
                     });
                 }
                 ui.collapsing("Install folders", |ui| {
+                    if let Some(path) = self.monitor.discovered_folder(&app.id) {
+                        ui.label(format!("Detected · {}", path.display()));
+                        ui.weak("Add other install folders below.");
+                    }
                     ui.add_enabled(
                         install.scan.is_none(),
                         egui::TextEdit::multiline(&mut install.paths)
@@ -794,17 +845,11 @@ impl Desktop {
                                 .add_enabled(valid, egui::Button::new("Assign & scan"))
                                 .clicked()
                             {
-                                let (tx, rx) = sync_channel(1);
-                                install.scan = Some(rx);
-                                let ctx = ui.ctx().clone();
-                                thread::spawn(move || {
-                                    let _ = tx.send(Footprint::scan(&roots));
-                                    ctx.request_repaint();
-                                });
+                                assignment = Some(roots);
                             }
-                            if ui.button("Clear").clicked() {
-                                *install = Install::default();
-                                clear = true;
+                            if ui.button("Clear manual").clicked() {
+                                install.paths.clear();
+                                assignment = Some(Vec::new());
                             }
                         });
                     }
@@ -818,9 +863,10 @@ impl Desktop {
                 ui.separator();
                 processes(ui, app);
             });
-        if clear {
+        if let Some(roots) = assignment {
             let id = app.id.clone();
-            self.monitor.set_footprint(&id, Footprint::default());
+            self.monitor.assign_install_folders(&id, roots);
+            ui.ctx().request_repaint();
         }
         if let Some((drive, price)) = edit {
             self.monitor.set_drive_price(drive, price);

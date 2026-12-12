@@ -218,6 +218,7 @@ pub enum Ranking {
 
 pub struct Monitor {
     ranking: Ranking,
+    installs: HashMap<String, storage::Install>,
     footprints: HashMap<String, Footprint>,
     drive_prices: HashMap<PathBuf, DrivePrice>,
     drive_quotes: HashMap<PathBuf, prices::Offer>,
@@ -236,6 +237,7 @@ impl Monitor {
     pub fn new(logical_cpus: usize) -> Self {
         Self {
             ranking: Ranking::Live,
+            installs: HashMap::new(),
             footprints: HashMap::new(),
             drive_prices: HashMap::new(),
             drive_quotes: HashMap::new(),
@@ -347,6 +349,7 @@ impl Monitor {
             }
         }
         self.apps = apps.into_values().collect();
+        self.discover_installs();
         for app in &mut self.apps {
             app.aggregate();
         }
