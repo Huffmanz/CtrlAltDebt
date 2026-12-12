@@ -124,6 +124,15 @@ impl eframe::App for Desktop {
                         self.lookup.controls(ui, &mut self.monitor);
                         ui.weak("Clear an override to use the quote.");
                     });
+                    ui.horizontal(|ui| {
+                        ui.weak("Weekly US prices adapted from");
+                        ui.hyperlink_to("Pricify", "https://pricify.ai/");
+                        ui.hyperlink_to(
+                            "CC BY 4.0",
+                            "https://creativecommons.org/licenses/by/4.0/",
+                        );
+                        ui.weak("Dates reflect the source week or price list.");
+                    });
                     let mut changed = false;
                     let [cpu, ram] = self.monitor.quote_labels();
                     for (resource, input, quote) in [
@@ -419,6 +428,12 @@ impl Desktop {
                                     .hint_text("GB"),
                             );
                             ui.label(format!("GB  =  {}", usd(part.value)));
+                            if !price.usd.trim().is_empty() || !price.capacity_gb.trim().is_empty()
+                            {
+                                ui.weak("Manual · clear both fields to reset");
+                            } else if let Some(label) = self.monitor.drive_label(&part.drive) {
+                                ui.weak(label);
+                            }
                             if cost.changed() || capacity.changed() {
                                 edit = Some((part.drive.clone(), price));
                             }

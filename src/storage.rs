@@ -44,13 +44,25 @@ impl DrivePrice {
 }
 
 impl Footprint {
-    pub(crate) fn price(&self, prices: &HashMap<PathBuf, DrivePrice>) -> Storage {
+    pub(crate) fn price(
+        &self,
+        prices: &HashMap<PathBuf, DrivePrice>,
+        quotes: &HashMap<PathBuf, crate::prices::Offer>,
+    ) -> Storage {
         let mut storage = Storage::default();
         storage.estimate.partial = self.incomplete;
         for (drive, &bytes) in &self.drives {
-            let value = prices
-                .get(drive)
-                .and_then(|price| price.value_for_bytes(bytes));
+            let value = match prices.get(drive) {
+                Some(price)
+                    if !price.usd.trim().is_empty() || !price.capacity_gb.trim().is_empty() =>
+                {
+                    price.value_for_bytes(bytes)
+                }
+                _ => quotes
+                    .get(drive)
+                    .and_then(|q| q.drive_rate())
+                    .map(|rate| rate * (bytes as f64 / 1e9)),
+            };
             *storage.bytes.get_or_insert(0) += bytes;
             if let Some(amount) = value {
                 *storage.estimate.value.get_or_insert(0.) += amount;

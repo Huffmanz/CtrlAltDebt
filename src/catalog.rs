@@ -1,6 +1,7 @@
 use ctrl_alt_debt::{
     Monitor,
     prices::{Catalog, Hardware, Offer},
+    pricify,
 };
 use eframe::egui;
 use std::{
@@ -94,12 +95,25 @@ fn hardware() -> Option<Vec<Hardware>> {
                 $parts += @{Kit=@{part=$m.PartNumber.Trim(); modules=$ram.Count; module_gb=[int]($m.Capacity/1GB); memory_type=$m.SMBIOSMemoryType; speed=$m.Speed; form=$m.FormFactor}}
             }
         }
+        $physical = @(Get-PhysicalDisk -ErrorAction SilentlyContinue)
+        foreach ($disk in Get-Disk -ErrorAction SilentlyContinue) {
+            if (!$disk.UniqueId -or [string]$disk.BusType -notin @('SATA','NVMe')) { continue }
+            $matchesById = @($physical | Where-Object { $_.UniqueId -eq $disk.UniqueId })
+            if ($matchesById.Count -ne 1) { continue }
+            $device = $matchesById[0]
+            if (!$device.Model -or [string]$device.MediaType -notin @('HDD','SSD')) { continue }
+            foreach ($partition in Get-Partition -DiskNumber $disk.Number -ErrorAction SilentlyContinue) {
+                if ($partition.DriveLetter -match '^[A-Za-z]$') {
+                    $parts += @{Drive=@{model=$device.Model.Trim(); media=[string]$device.MediaType; interface=([string]$disk.BusType).ToUpperInvariant(); capacity_gb=[uint64][math]::Round($device.Size/1e9); mount=($partition.DriveLetter.ToString()+':\')}}
+                }
+            }
+        }
         ConvertTo-Json -InputObject $parts -Depth 4 -Compress
         "#]).output().ok()?;
     serde_json::from_slice(&output.stdout).ok()
 }
 
-fn fetch(url: &str) -> Response {
+fn download(url: &str) -> Result<Vec<u8>, &'static str> {
     #[cfg(windows)]
     let mut curl = system_tool("curl.exe");
     #[cfg(target_os = "macos")]
@@ -124,9 +138,32 @@ fn fetch(url: &str) -> Response {
     if !output.status.success() {
         return Err("Refresh failed");
     }
-    let Catalog::UsUsd(offers) =
-        serde_json::from_slice(&output.stdout).map_err(|_| "Invalid price catalog")?;
-    Ok(offers)
+    Ok(output.stdout)
+}
+
+fn fetch() -> Response {
+    if let Some(url) = URL {
+        let Catalog::UsUsd(offers) =
+            serde_json::from_slice(&download(url)?).map_err(|_| "Invalid price catalog")?;
+        return Ok(offers);
+    }
+    let mut offers = Vec::new();
+    for site in pricify::SITES {
+        // Apple configurations use only the reviewed CPU proxy and RAM pair.
+        if cfg!(target_os = "macos") && site != "cpu.live" {
+            continue;
+        }
+        if let Ok(bytes) = download(&pricify::url(site))
+            && let Ok(batch) = pricify::convert(site, &bytes)
+        {
+            offers.extend(batch);
+        }
+    }
+    if offers.is_empty() {
+        Err("Pricify unavailable")
+    } else {
+        Ok(offers)
+    }
 }
 
 enum Event {
@@ -154,13 +191,11 @@ impl Lookup {
             hardware: vec![],
             path,
             pending: None,
-            status: "No price provider configured",
+            status: "Detecting hardware…",
         };
-        if lookup.path.exists() || URL.is_some() {
-            lookup.start(ctx, "Detecting hardware…", || {
-                Event::Detected(hardware().unwrap_or_default())
-            });
-        }
+        lookup.start(ctx, "Detecting hardware…", || {
+            Event::Detected(hardware().unwrap_or_default())
+        });
         lookup
     }
 
@@ -184,17 +219,11 @@ impl Lookup {
         if !monitor.refresh_due(now(), manual) {
             return;
         }
-        let Some(url) = URL else {
-            self.status = "No price provider configured";
-            return;
-        };
         if self.hardware.is_empty() {
             self.status = "Hardware unavailable";
             return;
         }
-        self.start(ctx, "Checking prices…", move || {
-            Event::Fetched(fetch(url))
-        });
+        self.start(ctx, "Checking prices…", move || Event::Fetched(fetch()));
     }
 
     pub fn controls(&mut self, ui: &mut egui::Ui, monitor: &mut Monitor) {
@@ -218,10 +247,7 @@ impl Lookup {
             }
         }
         if ui
-            .add_enabled(
-                URL.is_some() && self.pending.is_none(),
-                egui::Button::new("Refresh Prices"),
-            )
+            .add_enabled(self.pending.is_none(), egui::Button::new("Refresh Prices"))
             .clicked()
         {
             self.request(monitor, ui.ctx(), true);

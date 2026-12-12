@@ -1,0 +1,17 @@
+[
+  {
+    "model": "Mac16,7",
+    "chip": "Apple M4 Pro",
+    "cpu_cores": 14,
+    "gpu_cores": 20,
+    "ssd": "APPLE SSD AP0512Z",
+    "comparable_cpu": "Ryzen 9 9950X",
+    "source": "Insight US historical list",
+    "date": "2026-02-06",
+    "lower_gb": 24,
+    "upper_gb": 48,
+    "lower_usd": 2499,
+    "upper_usd": 2899,
+    "variants": [["MX2X3LL/A",24],["MX2Y3LL/A",48],["MX2T3LL/A",24],["MX2U3LL/A",48]]
+  }
+]

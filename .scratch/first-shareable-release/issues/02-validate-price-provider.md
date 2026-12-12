@@ -12,7 +12,11 @@
 - [x] Decide whether direct lookup or a shared price cache is needed. Specify the hardware inputs required and whether any private credentials are involved.
 - [x] Record a supported fallback or mark the release dependency unresolved if no provider satisfies the requirements.
 
-## Decision — automatic pricing remains blocked
+## Updated decision — weekly open prices
+
+Use the [Pricify weekly dataset](https://github.com/pricify-ai/pc-hardware-prices) under CC BY 4.0 with attribution and disclosure of changes. See the [catalog notes](../price-catalog.md) for matching, source dates, Mac reference prices, offline use and remaining gaps. The provider restrictions below still apply to the original candidates.
+
+## Original decision — automatic pricing remained blocked
 
 Reject the standard Best Buy Products API terms for this release. The catalog has useful matches, but we cannot rely on permission to display derived values or keep the last quote offline. Apple Store scraping is also out. **No approved fallback.** Issue 07 and, through it, 08 still need a licensed source. Manual prices remain available for development and overrides only.
 

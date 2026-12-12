@@ -1,4 +1,5 @@
 pub mod prices;
+pub mod pricify;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -219,6 +220,7 @@ pub struct Monitor {
     ranking: Ranking,
     footprints: HashMap<String, Footprint>,
     drive_prices: HashMap<PathBuf, DrivePrice>,
+    drive_quotes: HashMap<PathBuf, prices::Offer>,
     filter: String,
     selection: Option<(String, usize)>,
     logical_cpus: usize,
@@ -236,6 +238,7 @@ impl Monitor {
             ranking: Ranking::Live,
             footprints: HashMap::new(),
             drive_prices: HashMap::new(),
+            drive_quotes: HashMap::new(),
             filter: String::new(),
             selection: None,
             logical_cpus,
@@ -408,7 +411,7 @@ impl Monitor {
             app.storage = self
                 .footprints
                 .get(&app.id)
-                .map(|f| f.price(&self.drive_prices))
+                .map(|f| f.price(&self.drive_prices, &self.drive_quotes))
                 .unwrap_or_default();
             app.usage.price(cpu, ram);
             app.usage.partial = app.processes.iter().any(|row| row.usage.partial);

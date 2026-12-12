@@ -23,6 +23,14 @@ pub enum Hardware {
         speed: u32,
         form: u32,
     },
+    Drive {
+        model: String,
+        media: String,
+        interface: String,
+        capacity_gb: u64,
+        #[serde(default, skip_serializing)]
+        mount: std::path::PathBuf,
+    },
     Mac {
         model: String,
         chip: String,
@@ -62,13 +70,56 @@ pub struct Offer {
 enum Resource {
     Cpu,
     Ram,
+    Drive,
 }
 
 const DAY: i64 = 86_400;
 
+impl Hardware {
+    fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Cpu { vendor, model },
+                Self::Cpu {
+                    vendor: v,
+                    model: m,
+                },
+            ) => vendor == v && crate::pricify::cpu_name(model) == crate::pricify::cpu_name(m),
+            (
+                Self::Drive {
+                    model,
+                    media,
+                    interface,
+                    capacity_gb,
+                    ..
+                },
+                Self::Drive {
+                    model: part,
+                    media: kind,
+                    interface: bus,
+                    capacity_gb: gb,
+                    ..
+                },
+            ) => {
+                media == kind
+                    && interface == bus
+                    // Device sizes include a small surplus over the rated decimal capacity.
+                    && capacity_gb.abs_diff(*gb) <= gb / 200
+                    && (model.eq_ignore_ascii_case(part)
+                        || (part.starts_with("ST")
+                            && model.split_once('-').is_some_and(|(base, _)| base == part)))
+            }
+            _ => self == other,
+        }
+    }
+}
+
 impl Offer {
     fn rate(&self) -> Option<(Resource, f64)> {
         let (resource, amount) = match (&self.hardware, &self.price) {
+            (Hardware::Drive { capacity_gb, .. }, Price::Replacement { usd }) => {
+                (Resource::Drive, usd / *capacity_gb as f64)
+            }
             (Hardware::Cpu { .. }, Price::Replacement { usd }) => (Resource::Cpu, *usd),
             (
                 Hardware::Kit {
@@ -107,6 +158,13 @@ impl Offer {
         (amount.is_finite() && amount > 0.).then_some((resource, amount))
     }
 
+    pub(crate) fn drive_rate(&self) -> Option<f64> {
+        match self.rate()? {
+            (Resource::Drive, rate) => Some(rate),
+            _ => None,
+        }
+    }
+
     fn label(&self) -> String {
         let kind = match &self.price {
             Price::Replacement { .. } => "Replacement".into(),
@@ -129,7 +187,7 @@ impl Monitor {
         let mut matched = false;
         let mut best: [Option<Offer>; 2] = [None, None];
         for offer in offers {
-            if !hardware.contains(&offer.hardware)
+            if !hardware.iter().any(|h| h.matches(&offer.hardware))
                 || offer.source.trim().is_empty()
                 || !(1..=now).contains(&offer.retrieved)
             {
@@ -138,6 +196,21 @@ impl Monitor {
             let Some((resource, _)) = offer.rate() else {
                 continue;
             };
+            if matches!(resource, Resource::Drive) {
+                for device in hardware {
+                    if let Hardware::Drive { mount, .. } = device
+                        && device.matches(&offer.hardware)
+                        && self
+                            .drive_quotes
+                            .get(mount)
+                            .is_none_or(|old| old.retrieved <= offer.retrieved)
+                    {
+                        self.drive_quotes.insert(mount.clone(), offer.clone());
+                        matched = true;
+                    }
+                }
+                continue;
+            }
             let slot = resource as usize;
             if self.quotes[slot]
                 .as_ref()
@@ -174,6 +247,18 @@ impl Monitor {
             .each_ref()
             .map(|q| q.as_ref().and_then(Offer::rate).map(|(_, amount)| amount));
         (self.manual.0.or(cpu), self.manual.1.or(ram))
+    }
+
+    pub fn drive_label(&self, mount: &Path) -> Option<String> {
+        let quote = self.drive_quotes.get(mount)?;
+        Some(format!(
+            "${:.5}/GB · {} · {}",
+            quote.drive_rate()?,
+            quote.source,
+            time::OffsetDateTime::from_unix_timestamp(quote.retrieved)
+                .ok()?
+                .date()
+        ))
     }
 
     pub fn quote_labels(&self) -> [String; 2] {
@@ -224,7 +309,13 @@ impl Monitor {
             let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
             fs::create_dir_all(parent)?;
             let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-            let saved = self.quotes.iter().flatten().cloned().collect();
+            let saved = self
+                .quotes
+                .iter()
+                .flatten()
+                .chain(self.drive_quotes.values())
+                .cloned()
+                .collect();
             serde_json::to_writer(&mut tmp, &Catalog::UsUsd(saved))?;
             tmp.persist(path)?;
             Ok(())
