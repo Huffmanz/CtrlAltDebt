@@ -122,7 +122,7 @@ pub struct App {
 }
 
 impl App {
-    fn estimate(&self, ranking: Ranking) -> Estimate {
+    pub fn estimate(&self, ranking: Ranking) -> Estimate {
         match ranking {
             Ranking::Live => self.usage.estimate(),
             Ranking::Storage => self.storage.estimate,
@@ -370,6 +370,10 @@ impl Monitor {
     pub fn selected(&self) -> Option<&App> {
         let (id, _) = self.selection.as_ref()?;
         self.apps.iter().find(|app| app.id == *id)
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
     }
 
     pub fn toggle(&mut self, index: usize) {

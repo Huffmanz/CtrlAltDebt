@@ -8,9 +8,11 @@ mod platform;
 mod platform;
 
 mod catalog;
+mod theme;
+use theme::{GREEN, INK, WARNING};
 
 use ctrl_alt_debt::{App, Footprint, Monitor, Ranking, Reading, Row};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 use std::{
     collections::HashMap,
@@ -31,10 +33,7 @@ fn main() -> eframe::Result {
         "Ctrl Alt Debt",
         options,
         Box::new(|cc| {
-            let mut visuals = egui::Visuals::dark();
-            visuals.widgets.noninteractive.fg_stroke.color = Color32::from_gray(212);
-            visuals.weak_text_color = Some(Color32::from_gray(168));
-            cc.egui_ctx.set_visuals(visuals);
+            theme::install(&cc.egui_ctx);
             Ok(Box::new(Desktop::new(cc.egui_ctx.clone())?))
         }),
     )
@@ -49,6 +48,9 @@ struct Desktop {
     ram: String,
     filter: String,
     system: bool,
+    show_prices: bool,
+    include_storage: bool,
+    closing_inspector: bool,
 }
 
 impl Desktop {
@@ -75,14 +77,15 @@ impl Desktop {
             snapshots,
             filter: String::new(),
             system: false,
+            show_prices: false,
+            include_storage: false,
+            closing_inspector: false,
             lookup,
             cpu: String::new(),
             ram: String::new(),
         })
     }
 }
-
-const MINT: Color32 = Color32::from_rgb(106, 226, 191);
 
 fn usd(value: Option<f64>) -> String {
     value.map_or_else(|| "—".into(), |v| format!("${v:.2}"))
@@ -106,84 +109,173 @@ impl eframe::App for Desktop {
                 install.scan = None;
             }
         }
-        let frame = egui::Frame::central_panel(&ctx.style()).inner_margin(20);
+        self.lookup.poll(ctx, &mut self.monitor);
+        egui::Window::new("Hardware prices")
+            .open(&mut self.show_prices)
+            .default_width(820.)
+            .resizable(true)
+            .vscroll(true)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("U.S. prices · USD");
+                    self.lookup.controls(ui, &mut self.monitor);
+                    ui.weak("Clear an override to use the quote.");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak("Weekly US prices adapted from");
+                    ui.hyperlink_to("Pricify", "https://pricify.ai/");
+                    ui.hyperlink_to("CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/");
+                    ui.weak("Dates reflect the source week or price list.");
+                });
+                let mut changed = false;
+                let [cpu, ram] = self.monitor.quote_labels();
+                for (resource, input, quote) in [
+                    ("CPU", &mut self.cpu, cpu),
+                    ("RAM / GB", &mut self.ram, ram),
+                ] {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_sized([75., 20.], egui::Label::new(resource));
+                        ui.label("$");
+                        changed |= ui
+                            .add(
+                                egui::TextEdit::singleline(input)
+                                    .desired_width(80.)
+                                    .hint_text("Override"),
+                            )
+                            .changed();
+                        if !input.trim().is_empty() {
+                            if ctrl_alt_debt::prices::manual_price(input).is_some() {
+                                ui.colored_label(GREEN, "Manual");
+                            } else {
+                                ui.colored_label(WARNING, "Invalid override");
+                            }
+                        }
+                        ui.label(quote);
+                    });
+                }
+                if changed {
+                    self.monitor.set_prices(&self.cpu, &self.ram);
+                }
+            });
+        let has_storage = self
+            .monitor
+            .apps()
+            .iter()
+            .any(|app| app.storage.estimate.value.is_some());
+        if !has_storage && self.include_storage {
+            self.include_storage = false;
+            if self.monitor.ranking() == Ranking::Combined {
+                self.monitor.set_ranking(Ranking::Live);
+            }
+        }
+        let frame = egui::Frame::central_panel(&ctx.style()).inner_margin(18);
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(RichText::new("Ctrl Alt Debt").strong().size(24.));
-                ui.separator();
-                ui.colored_label(MINT, format!("{} apps", self.monitor.apps().len()));
-                ui.weak("Updated every second");
-            });
-            ui.add_space(14.);
-            egui::Frame::group(ui.style())
-                .inner_margin(12)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.strong("Hardware Prices · U.S. USD");
-                        self.lookup.controls(ui, &mut self.monitor);
-                        ui.weak("Clear an override to use the quote.");
-                    });
-                    ui.horizontal(|ui| {
-                        ui.weak("Weekly US prices adapted from");
-                        ui.hyperlink_to("Pricify", "https://pricify.ai/");
-                        ui.hyperlink_to(
-                            "CC BY 4.0",
-                            "https://creativecommons.org/licenses/by/4.0/",
-                        );
-                        ui.weak("Dates reflect the source week or price list.");
-                    });
-                    let mut changed = false;
-                    let [cpu, ram] = self.monitor.quote_labels();
-                    for (resource, input, quote) in [
-                        ("CPU", &mut self.cpu, cpu),
-                        ("RAM / GB", &mut self.ram, ram),
-                    ] {
-                        ui.horizontal(|ui| {
-                            ui.add_sized([75., 20.], egui::Label::new(resource));
-                            ui.label("$");
-                            changed |= ui
-                                .add(
-                                    egui::TextEdit::singleline(input)
-                                        .desired_width(80.)
-                                        .hint_text("Override"),
-                                )
-                                .changed();
-                            if !input.trim().is_empty() {
-                                if ctrl_alt_debt::prices::manual_price(input).is_some() {
-                                    ui.colored_label(MINT, "Manual");
-                                } else {
-                                    ui.colored_label(Color32::LIGHT_RED, "Invalid override");
-                                }
-                            }
-                            ui.label(quote);
-                        });
-                    }
-                    if changed {
-                        self.monitor.set_prices(&self.cpu, &self.ram);
+                theme::logo(ui);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button(RichText::new("Hardware prices").strong())
+                        .clicked()
+                    {
+                        self.show_prices = !self.show_prices;
                     }
                 });
+            });
             ui.add_space(14.);
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.system, false, "Running apps");
-                ui.selectable_value(&mut self.system, true, "System & unmatched");
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.monitor.selected().is_some()
+            {
+                self.closing_inspector = true;
+            }
+            let selected = self.monitor.selected().is_some();
+            let progress = ctx.animate_bool_with_time_and_easing(
+                ui.id().with("inspector"),
+                selected && !self.closing_inspector,
+                0.20,
+                egui::emath::easing::cubic_out,
+            );
+            if self.closing_inspector && progress == 0. {
+                self.monitor.clear_selection();
+                self.closing_inspector = false;
+            }
+
+            // Slide the full-width inspector through the right edge while the list reflows.
+            let area = ui.available_rect_before_wrap();
+            let width = 410.;
+            let gap = 14.;
+            let mut list = area;
+            list.max.x -= (width + gap) * progress;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+                ui.shrink_clip_rect(list.expand(4.));
+                self.rankings(ui, has_storage);
+            });
+            if self.system {
+                self.monitor.clear_selection();
+            }
+            if progress > 0. && self.monitor.selected().is_some() {
+                let panel = egui::Rect::from_min_size(
+                    list.right_top() + egui::vec2(gap, 0.),
+                    egui::vec2(width, area.height()),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(panel), |ui| {
+                    ui.shrink_clip_rect(area);
+                    self.inspector(ui);
+                });
+            }
+        });
+    }
+}
+
+impl Desktop {
+    fn rankings(&mut self, ui: &mut egui::Ui, has_storage: bool) {
+        if !self.system {
+            theme::banner(ui, &self.monitor);
+            ui.add_space(15.);
+        }
+        ui.horizontal(|ui| {
+            let count = self.monitor.apps().len();
+            ui.selectable_value(
+                &mut self.system,
+                false,
+                RichText::new(format!("Running apps  {count}"))
+                    .strong()
+                    .size(17.),
+            );
+            ui.selectable_value(&mut self.system, true, "System & unmatched");
+            if !self.system
+                && has_storage
+                && ui
+                    .checkbox(&mut self.include_storage, "Include storage")
+                    .changed()
+            {
+                self.monitor.set_ranking(self.value_mode());
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !self.system
                     && ui
                         .add(
                             egui::TextEdit::singleline(&mut self.filter)
-                                .hint_text("Filter apps by name"),
+                                .desired_width((ui.available_width() - 16.).clamp(100., 215.))
+                                .hint_text("Find an app…"),
                         )
                         .changed()
                 {
                     self.monitor.set_filter(&self.filter);
                 }
+                if ui.available_width() > 245. {
+                    ui.weak("* Partial estimate    ·    Live every second");
+                }
             });
-            ui.add_space(6.);
-            if !self.system {
-                self.details(ui);
-            }
-            self.table(ui);
         });
+        ui.add_space(7.);
+        egui::Frame::new()
+            .stroke((2., INK))
+            .fill(theme::PAPER)
+            .corner_radius(12)
+            .inner_margin(8)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.table(ui);
+            });
     }
 }
 
@@ -193,7 +285,17 @@ fn percent(share: Option<f64>) -> String {
 
 fn calculations(ui: &mut egui::Ui, app: &App, prices: (Option<f64>, Option<f64>)) {
     let usage = &app.usage;
-    let price = |value: Option<f64>| value.map_or_else(|| "Unpriced".into(), |v| format!("${v}"));
+    let price = |value: Option<f64>| {
+        value.map_or_else(
+            || "Unpriced".into(),
+            |v| {
+                format!("${v:.4}")
+                    .trim_end_matches('0')
+                    .trim_end_matches('.')
+                    .to_owned()
+            },
+        )
+    };
     let gb = usage
         .ram_bytes
         .map_or_else(|| "—".into(), |b| format!("{:.6}", b as f64 / 1e9));
@@ -206,24 +308,106 @@ fn calculations(ui: &mut egui::Ui, app: &App, prices: (Option<f64>, Option<f64>)
     } else {
         "Physical footprint"
     };
-    ui.horizontal(|ui| {
-        ui.colored_label(MINT, &app.name);
-        ui.weak(format!("{} processes", app.processes.len()));
-        if usage.partial {
-            ui.colored_label(Color32::LIGHT_YELLOW, "Partial · available readings only");
-        }
-    });
-    ui.label(format!(
-        "CPU   {} of total capacity (5 s) × {} = {}",
-        percent(usage.cpu_share),
-        price(prices.0),
-        usd(usage.cpu_usd)
-    ));
-    ui.label(format!(
-        "RAM   {gb} GB × {}/GB = {}    ·    {method}",
-        price(prices.1),
-        usd(usage.ram_usd)
-    ));
+    egui::Frame::new()
+        .fill(theme::LILAC)
+        .corner_radius(10)
+        .inner_margin(12)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(usd(usage.value)).size(30.).strong());
+                ui.label(match prices {
+                    (Some(_), None) => "CPU value",
+                    (None, Some(_)) => "RAM value",
+                    _ => "Live value",
+                });
+                if usage.partial && usage.value.is_some() {
+                    ui.colored_label(WARNING, "Partial");
+                }
+            });
+            if let (Some(cpu), Some(total)) = (usage.cpu_usd, usage.value)
+                && total > 0.
+                && usage.ram_usd.is_some()
+            {
+                let (bar, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 8.),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(bar, 4., theme::MINT);
+                let mut part = bar;
+                part.set_width(bar.width() * (cpu / total) as f32);
+                ui.painter().rect_filled(part, 4., theme::PEACH);
+            }
+            for (name, color, calculation, value) in [
+                (
+                    "CPU",
+                    theme::PEACH,
+                    format!("{} × {}", percent(usage.cpu_share), price(prices.0)),
+                    usage.cpu_usd,
+                ),
+                (
+                    "RAM",
+                    theme::MINT,
+                    format!("{gb} GB × {}/GB", price(prices.1)),
+                    usage.ram_usd,
+                ),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(" {name} "))
+                            .background_color(color)
+                            .strong(),
+                    );
+                    ui.label(calculation);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.monospace(usd(value));
+                    });
+                });
+            }
+            ui.weak(format!("CPU averaged over 5 s · {method}"));
+        });
+}
+
+fn processes(ui: &mut egui::Ui, app: &App) {
+    let count = app.processes.len();
+    ui.collapsing(
+        if count == 1 {
+            "1 process".into()
+        } else {
+            format!("{count} processes")
+        },
+        |ui| {
+            for row in &app.processes {
+                ui.horizontal(|ui| {
+                    ui.weak(format!("PID {}", row.process.pid));
+                    ui.add(egui::Label::new(RichText::new(&row.process.name).strong()).truncate())
+                        .on_hover_text(&row.process.name);
+                });
+                let usage = &row.usage;
+                let ram = usage.ram_bytes.map_or_else(
+                    || "—".into(),
+                    |bytes| {
+                        format!(
+                            "{}{:.1} MB",
+                            if usage.ram_approximate { "≈" } else { "" },
+                            bytes as f64 / 1e6
+                        )
+                    },
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.small(format!(
+                        "CPU {} ({})   RAM {} ({})",
+                        percent(usage.cpu_share),
+                        usd(usage.cpu_usd),
+                        ram,
+                        usd(usage.ram_usd)
+                    ));
+                    amount(ui, usage.estimate());
+                });
+                ui.separator();
+            }
+        },
+    );
 }
 
 enum Item<'a> {
@@ -232,7 +416,17 @@ enum Item<'a> {
 }
 
 impl Desktop {
+    fn value_mode(&self) -> Ranking {
+        if self.include_storage {
+            Ranking::Combined
+        } else {
+            Ranking::Live
+        }
+    }
+
     fn table(&mut self, ui: &mut egui::Ui) {
+        // Let clicks on text reach the same row response as clicks on empty space.
+        ui.style_mut().interaction.selectable_labels = false;
         let mut rows = Vec::new();
         if self.system {
             rows.extend(self.monitor.unmatched().iter().map(Item::Process));
@@ -242,94 +436,155 @@ impl Desktop {
             for (index, app) in self.monitor.visible_apps().into_iter().enumerate() {
                 let open = selected.is_some_and(|s| s.id == app.id);
                 rows.push(Item::App(index, app, open));
-                if open {
-                    rows.extend(app.processes.iter().map(Item::Process));
-                }
             }
         }
         if rows.is_empty() {
-            ui.weak("No matching processes");
+            ui.weak(if self.system {
+                "No system processes"
+            } else if self.filter.is_empty() {
+                "Waiting for running apps…"
+            } else {
+                "No matching apps. Try a shorter name."
+            });
             return;
         }
-        ui.weak("CPU · 5 s average across all cores     RAM · 1 GB = 1,000 MB     ≈ Approximate resident memory");
+        let compact = ui.available_width() < 880.;
+        let apps = self.monitor.apps();
+        let leader = apps
+            .iter()
+            .filter(|a| !a.usage.partial && a.usage.value.is_some_and(|v| v > 0.))
+            .max_by(|a, b| {
+                a.usage
+                    .value
+                    .partial_cmp(&b.usage.value)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        let scale = apps
+            .iter()
+            .filter_map(|app| app.estimate(self.monitor.ranking()).value)
+            .reduce(f64::max);
+        let painter = ui.painter().with_clip_rect(ui.available_rect_before_wrap());
+        let header =
+            egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 34.));
+        ui.painter().rect_filled(header, 6., theme::LILAC);
         let mut clicked = None;
-        let title = if self.system {
-            "Process"
-        } else {
-            "App / process"
-        };
+        let title = if self.system { "Process" } else { "App" };
         let mut ranking = self.monitor.ranking();
+        let value_mode = self.value_mode();
+        if compact {
+            ui.spacing_mut().item_spacing.x = 4.;
+        }
         let table = TableBuilder::new(ui)
+            .min_scrolled_height(40.)
             .id_salt(self.system)
             .sense(if self.system {
                 egui::Sense::hover()
             } else {
                 egui::Sense::click()
             })
-            .striped(true)
+            .striped(false)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::remainder().clip(true))
-            .column(Column::exact(60.))
-            .column(Column::exact(72.))
-            .column(Column::exact(85.))
-            .column(Column::exact(110.))
-            .column(Column::exact(85.))
-            .column(Column::exact(134.));
+            .column(Column::remainder().clip(true));
         let table = if self.system {
-            table
+            table.column(Column::exact(60.)).column(Column::exact(116.))
         } else {
             table
-                .column(Column::exact(134.))
-                .column(Column::exact(134.))
+                .column(Column::exact(116.))
+                .column(Column::exact(if compact { 100. } else { 116. }))
+        };
+        let table = if compact {
+            table.column(Column::exact(60.)).column(Column::exact(96.))
+        } else {
+            table
+                .column(Column::exact(72.))
+                .column(Column::exact(85.))
+                .column(Column::exact(110.))
+                .column(Column::exact(85.))
         };
         table
-            .header(32., |mut header| {
-                for title in [title, "PID", "CPU", "CPU USD", "RAM", "RAM USD"] {
-                    header.col(|ui| {
-                        ui.strong(title);
-                    });
-                }
+            .header(34., |mut header| {
+                header.col(|ui| {
+                    ui.strong(title);
+                });
                 if self.system {
                     header.col(|ui| {
-                        ui.colored_label(MINT, self.monitor.heading());
+                        ui.strong("PID");
+                    });
+                    header.col(|ui| {
+                        ui.colored_label(GREEN, self.monitor.heading());
                     });
                 } else {
                     for (mode, label) in [
-                        (Ranking::Live, self.monitor.heading()),
+                        (
+                            value_mode,
+                            if self.include_storage {
+                                "Combined"
+                            } else {
+                                self.monitor.heading()
+                            },
+                        ),
                         (Ranking::Storage, "Storage"),
-                        (Ranking::Combined, "Combined"),
                     ] {
                         header.col(|ui| {
-                            let text = if ranking == mode {
-                                format!("{label} ▼")
-                            } else {
-                                label.into()
-                            };
-                            ui.selectable_value(&mut ranking, mode, text);
+                            ui.selectable_value(&mut ranking, mode, label);
+                            if ranking == mode {
+                                theme::sort_arrow(ui);
+                            }
                         });
                     }
                 }
+                let columns: &[&str] = if compact {
+                    &["CPU", "RAM"]
+                } else {
+                    &["CPU", "CPU USD", "RAM", "RAM USD"]
+                };
+                for &title in columns {
+                    header.col(|ui| {
+                        let label = ui.strong(title);
+                        match title {
+                            "CPU" => {
+                                label.on_hover_text("5 s average across all cores");
+                            }
+                            "RAM" => {
+                                label.on_hover_text(
+                                    "1 GB = 1,000 MB · ≈ Approximate resident memory",
+                                );
+                            }
+                            _ => {}
+                        }
+                    });
+                }
             })
             .body(|body| {
-                body.rows(26., rows.len(), |mut line| {
+                body.rows(38., rows.len(), |mut line| {
                     let usage = match rows[line.index()] {
                         Item::App(_, app, open) => {
                             line.set_selected(open);
-                            let arrow = if open { "▼" } else { "▶" };
                             line.col(|ui| {
+                                theme::initial(ui, &app.name);
                                 ui.add(
-                                    egui::Label::new(format!("{arrow}  {}", app.name)).truncate(),
+                                    egui::Label::new(RichText::new(&app.name).strong()).truncate(),
                                 )
                                 .on_hover_text(&app.id);
+                                if ranking == Ranking::Live
+                                    && leader.is_some_and(|a| a.id == app.id)
+                                    && ui.available_width() > 90.
+                                {
+                                    ui.label(
+                                        RichText::new(" BIG SPENDER ")
+                                            .size(11.)
+                                            .strong()
+                                            .background_color(egui::Color32::from_rgb(
+                                                255, 173, 140,
+                                            )),
+                                    );
+                                }
                             });
-                            line.col(|_| {});
+
                             &app.usage
                         }
                         Item::Process(row) => {
                             line.col(|ui| {
-                                if !self.system {
-                                    ui.add_space(18.);
-                                }
                                 ui.add(egui::Label::new(&row.process.name).truncate())
                                     .on_hover_text(&row.process.name);
                             });
@@ -339,39 +594,78 @@ impl Desktop {
                             &row.usage
                         }
                     };
-                    line.col(|ui| {
-                        ui.monospace(percent(usage.cpu_share));
-                    });
-                    line.col(|ui| {
-                        ui.monospace(usd(usage.cpu_usd));
-                    });
-                    line.col(|ui| {
-                        let prefix = if usage.ram_approximate { "≈" } else { "" };
-                        ui.monospace(usage.ram_bytes.map_or_else(
-                            || "—".into(),
-                            |b| format!("{prefix}{:.1} MB", b as f64 / 1e6),
-                        ));
-                    });
-                    line.col(|ui| {
-                        ui.monospace(usd(usage.ram_usd));
-                    });
-                    line.col(|ui| amount(ui, usage.estimate()));
                     if let Item::App(_, app, _) = rows[line.index()] {
-                        line.col(|ui| amount(ui, app.storage.estimate));
-                        line.col(|ui| amount(ui, app.combined));
+                        line.col(|ui| {
+                            theme::value(
+                                ui,
+                                app.estimate(value_mode),
+                                scale.filter(|_| ranking == value_mode),
+                            )
+                        });
+                        line.col(|ui| {
+                            theme::value(
+                                ui,
+                                app.storage.estimate,
+                                scale.filter(|_| ranking == Ranking::Storage),
+                            )
+                        });
+                    } else {
+                        line.col(|ui| amount(ui, usage.estimate()));
                     }
-                    if let Item::App(index, _, _) = rows[line.index()]
+                    let prefix = if usage.ram_approximate { "≈" } else { "" };
+                    let ram = usage.ram_bytes.map_or_else(
+                        || "—".into(),
+                        |b| format!("{prefix}{:.1} MB", b as f64 / 1e6),
+                    );
+                    for (reading, cost) in [
+                        (percent(usage.cpu_share), usage.cpu_usd),
+                        (ram, usage.ram_usd),
+                    ] {
+                        if compact {
+                            line.col(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.;
+                                    ui.monospace(reading);
+                                    ui.weak(usd(cost));
+                                });
+                            });
+                        } else {
+                            line.col(|ui| {
+                                ui.monospace(reading);
+                            });
+                            line.col(|ui| {
+                                ui.monospace(usd(cost));
+                            });
+                        }
+                    }
+                    let rect = line.response().rect;
+                    if rect.bottom() > header.bottom() {
+                        painter.line_segment(
+                            [
+                                egui::pos2(header.left(), rect.bottom()),
+                                egui::pos2(header.right(), rect.bottom()),
+                            ],
+                            (0.7, egui::Color32::from_rgb(222, 215, 204)),
+                        );
+                    }
+                    if let Item::App(index, _, open) = rows[line.index()]
                         && line.response().clicked()
                     {
-                        clicked = Some(index);
+                        clicked = Some((index, open));
                     }
                 })
             });
         if ranking != self.monitor.ranking() {
             self.monitor.set_ranking(ranking);
         }
-        if let Some(index) = clicked {
-            self.monitor.toggle(index);
+        if let Some((index, open)) = clicked {
+            if open {
+                self.closing_inspector = !self.closing_inspector;
+            } else {
+                self.closing_inspector = false;
+                self.monitor.toggle(index);
+            }
+            ui.ctx().request_repaint();
         }
     }
 }
@@ -384,6 +678,35 @@ struct Install {
 }
 
 impl Desktop {
+    fn inspector(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new()
+            .inner_margin(14)
+            .corner_radius(15)
+            .stroke((2., INK))
+            .fill(theme::PAPER)
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                let app = self.monitor.selected().unwrap();
+                ui.horizontal(|ui| {
+                    theme::initial(ui, &app.name);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Close").clicked() {
+                            self.closing_inspector = true;
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(&app.name).size(19.).strong())
+                                    .truncate(),
+                            )
+                            .on_hover_text(&app.id);
+                        });
+                    });
+                });
+                ui.add_space(8.);
+                self.details(ui);
+            });
+    }
+
     fn details(&mut self, ui: &mut egui::Ui) {
         let Some(app) = self.monitor.selected() else {
             return;
@@ -392,20 +715,27 @@ impl Desktop {
         let mut edit = None;
         let mut clear = false;
         egui::ScrollArea::vertical()
-            .id_salt("details")
-            .max_height(ui.available_height() * 0.55)
+            .id_salt(("details", &app.id))
+            .max_height(ui.available_height())
             .show(ui, |ui| {
                 calculations(ui, app, self.monitor.prices());
-                let size = app.storage.bytes.map_or_else(
-                    || "—".into(),
-                    |b| format!("{b} bytes ({:.4} GB)", b as f64 / 1e9),
-                );
+                ui.add_space(6.);
                 ui.horizontal(|ui| {
-                    ui.label(format!("Installation   {size}"));
-                    amount(ui, app.storage.estimate);
-                    ui.label("Combined");
-                    amount(ui, app.combined);
+                    ui.strong("Storage");
+                    if let Some(bytes) = app.storage.bytes {
+                        ui.label(format!("{:.4} GB", bytes as f64 / 1e9))
+                            .on_hover_text(format!("{bytes} bytes"));
+                        amount(ui, app.storage.estimate);
+                    } else {
+                        ui.weak("No install folder assigned");
+                    }
                 });
+                if app.storage.estimate.value.is_some() && app.usage.value.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.strong("Live + storage");
+                        amount(ui, app.combined);
+                    });
+                }
                 for part in &app.storage.drives {
                     let mut price = self
                         .monitor
@@ -439,13 +769,12 @@ impl Desktop {
                         })
                     });
                 }
-                ui.horizontal(|ui| {
-                    ui.label("Install folders");
+                ui.collapsing("Install folders", |ui| {
                     ui.add_enabled(
                         install.scan.is_none(),
                         egui::TextEdit::multiline(&mut install.paths)
                             .desired_rows(2)
-                            .desired_width(400.)
+                            .desired_width(ui.available_width())
                             .hint_text("Paste one absolute folder path per line"),
                     );
                     if install.scan.is_some() {
@@ -460,30 +789,34 @@ impl Desktop {
                             .map(PathBuf::from)
                             .collect();
                         let valid = !roots.is_empty() && roots.iter().all(|p| p.is_absolute());
-                        if ui
-                            .add_enabled(valid, egui::Button::new("Assign & scan"))
-                            .clicked()
-                        {
-                            let (tx, rx) = sync_channel(1);
-                            install.scan = Some(rx);
-                            let ctx = ui.ctx().clone();
-                            thread::spawn(move || {
-                                let _ = tx.send(Footprint::scan(&roots));
-                                ctx.request_repaint();
-                            });
-                        }
-                        if ui.button("Clear").clicked() {
-                            *install = Install::default();
-                            clear = true;
-                        }
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(valid, egui::Button::new("Assign & scan"))
+                                .clicked()
+                            {
+                                let (tx, rx) = sync_channel(1);
+                                install.scan = Some(rx);
+                                let ctx = ui.ctx().clone();
+                                thread::spawn(move || {
+                                    let _ = tx.send(Footprint::scan(&roots));
+                                    ctx.request_repaint();
+                                });
+                            }
+                            if ui.button("Clear").clicked() {
+                                *install = Install::default();
+                                clear = true;
+                            }
+                        });
                     }
                 });
                 if install.error {
                     ui.colored_label(
-                        Color32::LIGHT_YELLOW,
+                        WARNING,
                         "Some files or folders were unavailable. Check paths and permissions.",
                     );
                 }
+                ui.separator();
+                processes(ui, app);
             });
         if clear {
             let id = app.id.clone();
@@ -496,9 +829,5 @@ impl Desktop {
 }
 
 fn amount(ui: &mut egui::Ui, estimate: ctrl_alt_debt::Estimate) {
-    let ctrl_alt_debt::Estimate { value, partial } = estimate;
-    ui.label(RichText::new(usd(value)).monospace().color(MINT).strong());
-    if partial && value.is_some() {
-        ui.colored_label(Color32::LIGHT_YELLOW, "Partial");
-    }
+    theme::value(ui, estimate, None);
 }

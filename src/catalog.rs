@@ -226,7 +226,7 @@ impl Lookup {
         self.start(ctx, "Checking prices…", move || Event::Fetched(fetch()));
     }
 
-    pub fn controls(&mut self, ui: &mut egui::Ui, monitor: &mut Monitor) {
+    pub fn poll(&mut self, ctx: &egui::Context, monitor: &mut Monitor) {
         if let Some(rx) = &self.pending
             && let Ok(result) = rx.try_recv()
         {
@@ -236,7 +236,7 @@ impl Lookup {
                     self.hardware = parts;
                     monitor.load_quotes(&self.hardware, &self.path, now());
                     self.status = "Local prices";
-                    self.request(monitor, ui.ctx(), false);
+                    self.request(monitor, ctx, false);
                 }
                 Event::Fetched(response) => {
                     self.status = monitor
@@ -246,6 +246,9 @@ impl Lookup {
                 }
             }
         }
+    }
+
+    pub fn controls(&mut self, ui: &mut egui::Ui, monitor: &mut Monitor) {
         if ui
             .add_enabled(self.pending.is_none(), egui::Button::new("Refresh Prices"))
             .clicked()
