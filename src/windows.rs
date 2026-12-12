@@ -1,11 +1,12 @@
-use ctrl_alt_debt::Reading;
+use ctrl_alt_debt::{Origin, Reading};
+use std::collections::HashSet;
 use std::{
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     time::Duration,
 };
 use windows_sys::Win32::{
-    Foundation::{FILETIME, INVALID_HANDLE_VALUE},
+    Foundation::{FILETIME, HWND, INVALID_HANDLE_VALUE, LPARAM},
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -16,9 +17,10 @@ use windows_sys::Win32::{
         },
         Threading::{
             ALL_PROCESSOR_GROUPS, GetActiveProcessorCount, GetProcessTimes, OpenProcess,
-            PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
         },
     },
+    UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible},
 };
 
 pub fn logical_cpus() -> io::Result<usize> {
@@ -27,6 +29,18 @@ pub fn logical_cpus() -> io::Result<usize> {
         0 => Err(io::Error::last_os_error()),
         count => Ok(count as usize),
     }
+}
+
+unsafe extern "system" fn collect_window(window: HWND, data: LPARAM) -> i32 {
+    // SAFETY: EnumWindows calls synchronously with our live set and a window handle.
+    unsafe {
+        if IsWindowVisible(window) != 0 {
+            let mut pid = 0;
+            GetWindowThreadProcessId(window, &mut pid);
+            (*(data as *mut HashSet<u32>)).insert(pid);
+        }
+    }
+    1
 }
 
 pub struct Collector;
@@ -48,20 +62,29 @@ impl Collector {
             ..Default::default()
         };
         let mut rows = Vec::new();
+        let mut visible = HashSet::<u32>::new();
+        // SAFETY: the callback borrows visible only for the duration of enumeration.
+        unsafe {
+            EnumWindows(
+                Some(collect_window),
+                std::ptr::from_mut(&mut visible) as LPARAM,
+            );
+        }
         // SAFETY: the snapshot is live and entry is a sized, writable record.
         let mut found = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
         while found != 0 {
-            rows.push(read_process(&entry));
+            rows.push(read_process(&entry, visible.contains(&entry.th32ProcessID)));
             found = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
         }
         rows
     }
 }
 
-fn read_process(entry: &PROCESSENTRY32W) -> Reading {
+fn read_process(entry: &PROCESSENTRY32W, has_window: bool) -> Reading {
     let pid = entry.th32ProcessID;
     let name = entry.szExeFile.split(|&unit| unit == 0).next().unwrap();
     let mut reading = Reading {
+        origin: Origin::Unknown,
         pid,
         name: String::from_utf16_lossy(name),
         started: None,
@@ -75,6 +98,19 @@ fn read_process(entry: &PROCESSENTRY32W) -> Reading {
         return reading;
     }
     let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut path = [0u16; 32768];
+    let mut len = path.len() as u32;
+    // SAFETY: len is the writable buffer capacity in UTF-16 units.
+    if unsafe {
+        QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut len)
+    } != 0
+    {
+        reading.origin = Origin::Windows {
+            path: String::from_utf16_lossy(&path[..len as usize]),
+            parent: entry.th32ParentProcessID,
+            has_window,
+        };
+    }
     let mut times = [FILETIME::default(); 4];
     let [created, exited, kernel, user] = &mut times;
     // SAFETY: all four outputs are distinct writable FILETIMEs.
@@ -137,14 +173,15 @@ mod tests {
         monitor.sample(start.elapsed(), collector.snapshot());
 
         let row = monitor
-            .rows()
+            .unmatched()
             .iter()
+            .chain(monitor.apps().iter().flat_map(|app| &app.processes))
             .find(|row| row.process.pid == std::process::id())
             .expect("the running test process should be listed");
         assert!(!row.process.name.is_empty());
-        assert!((0.0..=1.0).contains(&row.cpu_share.unwrap()));
+        assert!((0.0..=1.0).contains(&row.usage.cpu_share.unwrap()));
         assert!(row.process.ram_bytes.unwrap() > 0);
-        assert!(row.value.unwrap() > 0.0);
-        assert!(!row.partial);
+        assert!(row.usage.value.unwrap() > 0.0);
+        assert!(!row.usage.partial);
     }
 }

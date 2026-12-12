@@ -1,7 +1,18 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
+pub enum Origin {
+    Unknown,
+    Mac(String),
+    Windows {
+        path: String,
+        parent: u32,
+        has_window: bool,
+    },
+}
+
 pub struct Reading {
+    pub origin: Origin,
     pub pid: u32,
     pub started: Option<u64>,
     pub name: String,
@@ -44,19 +55,110 @@ impl CpuWindow {
 }
 
 pub struct Row {
-    history: CpuWindow,
     pub process: Reading,
+    pub usage: Usage,
+}
+
+#[derive(Default)]
+pub struct Usage {
     pub cpu_share: Option<f64>,
+    pub ram_bytes: Option<u64>,
+    pub ram_approximate: bool,
     pub cpu_usd: Option<f64>,
     pub ram_usd: Option<f64>,
     pub value: Option<f64>,
     pub partial: bool,
 }
 
+impl Usage {
+    fn price(&mut self, cpu: Option<f64>, ram: Option<f64>) {
+        self.cpu_usd = self.cpu_share.zip(cpu).map(|(share, price)| share * price);
+        self.ram_usd = self
+            .ram_bytes
+            .zip(ram)
+            .map(|(bytes, price)| bytes as f64 / 1e9 * price);
+        self.value = match (self.cpu_usd, self.ram_usd) {
+            (Some(cpu), Some(ram)) => Some(cpu + ram),
+            (cpu, ram) => cpu.or(ram),
+        };
+        self.partial = (cpu.is_some() && self.cpu_share.is_none())
+            || (ram.is_some() && self.ram_bytes.is_none());
+    }
+
+    fn rank(&self, other: &Self) -> std::cmp::Ordering {
+        self.partial
+            .cmp(&other.partial)
+            .then_with(|| other.value.partial_cmp(&self.value).unwrap())
+    }
+}
+
+pub struct App {
+    pub id: String,
+    pub name: String,
+    pub processes: Vec<Row>,
+    pub usage: Usage,
+}
+
+fn owners(readings: &[Reading]) -> HashMap<u32, (String, String)> {
+    let mut result = HashMap::new();
+    let mut windows = HashMap::new();
+    let mut visible = HashMap::new();
+    for process in readings {
+        match &process.origin {
+            Origin::Unknown => {}
+            Origin::Mac(path) => {
+                if let Some((bundle, _)) = path.split_once(".app/Contents/") {
+                    let name = bundle.rsplit('/').next().unwrap();
+                    result.insert(process.pid, (format!("{bundle}.app"), name.into()));
+                }
+            }
+            Origin::Windows {
+                path,
+                parent,
+                has_window,
+            } => {
+                let key = path.to_lowercase();
+                if *has_window {
+                    let file = path.rsplit('\\').next().unwrap();
+                    let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+                    visible.insert(key.clone(), name.to_owned());
+                }
+                windows.insert(process.pid, (key, *parent, process.started));
+            }
+        }
+    }
+    // Follow only same-directory descendants of a window owner. A newer
+    // parent indicates PID reuse. Bound the walk even for cyclic snapshots.
+    for (&pid, (path, parent, started)) in &windows {
+        let mut current = (path, parent, started);
+        for _ in 0..windows.len() {
+            let (image, parent, started) = current;
+            if let Some(name) = visible.get(image) {
+                result.insert(pid, (image.clone(), name.clone()));
+                break;
+            }
+            let Some((ancestor, next, created)) = windows.get(parent) else {
+                break;
+            };
+            if created.zip(*started).is_none_or(|(a, b)| a > b)
+                || ancestor.rsplit_once('\\').map(|p| p.0) != image.rsplit_once('\\').map(|p| p.0)
+            {
+                break;
+            }
+            current = (ancestor, next, created);
+        }
+    }
+    result
+}
+
 pub struct Monitor {
+    filter: String,
+    selection: Option<(String, usize)>,
     logical_cpus: usize,
     last_sample: Option<Duration>,
-    rows: Vec<Row>,
+    history: HashMap<(u32, u64), (Duration, CpuWindow)>,
+    apps: Vec<App>,
+    unmatched: Vec<Row>,
     cpu_price: Option<f64>,
     ram_price: Option<f64>,
 }
@@ -64,9 +166,13 @@ pub struct Monitor {
 impl Monitor {
     pub fn new(logical_cpus: usize) -> Self {
         Self {
+            filter: String::new(),
+            selection: None,
             logical_cpus,
             last_sample: None,
-            rows: vec![],
+            history: HashMap::new(),
+            apps: vec![],
+            unmatched: vec![],
             cpu_price: None,
             ram_price: None,
         }
@@ -98,67 +204,125 @@ impl Monitor {
             .last_sample
             .replace(now)
             .and_then(|last| now.checked_sub(last));
-        let mut previous: HashMap<_, _> = self
-            .rows
-            .drain(..)
-            .filter_map(|row| Some(((row.process.pid, row.process.started?), row)))
-            .collect();
-        self.rows = readings
-            .into_iter()
-            .map(|process| {
-                let old = process
-                    .started
-                    .and_then(|started| previous.remove(&(process.pid, started)));
+        let mut previous = std::mem::take(&mut self.history);
+        let mut apps = HashMap::new();
+        let mut owners = owners(&readings);
+        self.unmatched.clear();
+        for process in readings {
+            let mut usage = Usage {
+                ram_bytes: process.ram_bytes,
+                ram_approximate: process.ram_approximate,
+                ..Usage::default()
+            };
+            if let (Some(start), Some(time)) = (process.started, process.cpu_time) {
+                let key = (process.pid, start);
                 let mut history = CpuWindow::default();
-                let cpu_share = old.and_then(|old| {
+                usage.cpu_share = previous.remove(&key).and_then(|(old, window)| {
                     let interval = elapsed.filter(|dt| !dt.is_zero() && *dt <= WINDOW)?;
-                    let used = process.cpu_time?.checked_sub(old.process.cpu_time?)?;
+                    let used = time.checked_sub(old)?;
                     let share =
                         used.as_secs_f64() / interval.as_secs_f64() / self.logical_cpus as f64;
-                    history = old.history;
+                    history = window;
                     Some(history.push(now, interval, share.min(1.0)))
                 });
-                Row {
-                    history,
-                    process,
-                    cpu_share,
-                    cpu_usd: None,
-                    ram_usd: None,
-                    value: None,
-                    partial: false,
+                self.history.insert(key, (time, history));
+            }
+            let row = Row { process, usage };
+            if let Some((id, name)) = owners.remove(&row.process.pid) {
+                let app = apps.entry(id.clone()).or_insert_with(|| App {
+                    id,
+                    name,
+                    processes: vec![],
+                    usage: Usage::default(),
+                });
+                app.processes.push(row);
+            } else {
+                self.unmatched.push(row);
+            }
+        }
+        self.apps = apps.into_values().collect();
+        for app in &mut self.apps {
+            app.processes.sort_by_key(|row| row.process.pid);
+            for row in &app.processes {
+                if let Some(share) = row.usage.cpu_share {
+                    *app.usage.cpu_share.get_or_insert(0.0) += share;
                 }
-            })
-            .collect();
+                if let Some(bytes) = row.usage.ram_bytes {
+                    *app.usage.ram_bytes.get_or_insert(0) += bytes;
+                    app.usage.ram_approximate |= row.usage.ram_approximate;
+                }
+            }
+        }
+        if self.selected().is_none() {
+            self.selection = None;
+        }
         self.rank();
     }
 
-    fn rank(&mut self) {
-        for row in &mut self.rows {
-            row.ram_usd = row
-                .process
-                .ram_bytes
-                .zip(self.ram_price)
-                .map(|(bytes, price)| bytes as f64 / 1e9 * price);
-            row.cpu_usd = row
-                .cpu_share
-                .zip(self.cpu_price)
-                .map(|(share, price)| share * price);
-            row.value = match (row.cpu_usd, row.ram_usd) {
-                (Some(cpu), Some(ram)) => Some(cpu + ram),
-                (cpu, ram) => cpu.or(ram),
-            };
-            row.partial = (self.cpu_price.is_some() && row.cpu_share.is_none())
-                || (self.ram_price.is_some() && row.process.ram_bytes.is_none());
+    pub fn set_filter(&mut self, filter: &str) {
+        self.filter = filter.trim().to_lowercase();
+        if self.selected().is_some_and(|app| !self.matches(app)) {
+            self.selection = None;
         }
-        self.rows.sort_by(|a, b| {
-            a.partial
-                .cmp(&b.partial)
-                .then_with(|| b.value.partial_cmp(&a.value).unwrap())
-                .then(a.process.pid.cmp(&b.process.pid))
-        });
     }
 
-    pub fn rows(&self) -> &[Row] {
-        &self.rows
+    fn matches(&self, app: &App) -> bool {
+        self.filter.is_empty() || app.name.to_lowercase().contains(&self.filter)
+    }
+
+    pub fn selected(&self) -> Option<&App> {
+        let (id, _) = self.selection.as_ref()?;
+        self.apps.iter().find(|app| app.id == *id)
+    }
+
+    pub fn toggle(&mut self, index: usize) {
+        let rows = self.visible_apps();
+        self.selection = rows
+            .get(index)
+            .filter(|app| self.selection.as_ref().is_none_or(|(id, _)| *id != app.id))
+            .map(|app| (app.id.clone(), index));
+    }
+
+    pub fn visible_apps(&self) -> Vec<&App> {
+        let mut rows: Vec<_> = self.apps.iter().filter(|app| self.matches(app)).collect();
+        if let Some((id, index)) = &self.selection
+            && let Some(pos) = rows.iter().position(|app| app.id == *id)
+        {
+            let selected = rows.remove(pos);
+            rows.insert((*index).min(rows.len()), selected);
+        }
+        rows
+    }
+
+    pub fn prices(&self) -> (Option<f64>, Option<f64>) {
+        (self.cpu_price, self.ram_price)
+    }
+
+    fn rank(&mut self) {
+        for row in self
+            .unmatched
+            .iter_mut()
+            .chain(self.apps.iter_mut().flat_map(|app| &mut app.processes))
+        {
+            row.usage.price(self.cpu_price, self.ram_price);
+        }
+        for app in &mut self.apps {
+            app.usage.price(self.cpu_price, self.ram_price);
+            app.usage.partial = app.processes.iter().any(|row| row.usage.partial);
+        }
+        self.unmatched.sort_by(|a, b| {
+            a.usage
+                .rank(&b.usage)
+                .then(a.process.pid.cmp(&b.process.pid))
+        });
+        self.apps
+            .sort_by(|a, b| a.usage.rank(&b.usage).then(a.id.cmp(&b.id)));
+    }
+
+    pub fn apps(&self) -> &[App] {
+        &self.apps
+    }
+    pub fn unmatched(&self) -> &[Row] {
+        &self.unmatched
     }
 }

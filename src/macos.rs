@@ -1,4 +1,4 @@
-use ctrl_alt_debt::Reading;
+use ctrl_alt_debt::{Origin, Reading};
 use std::{mem::MaybeUninit, time::Duration};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
@@ -25,7 +25,7 @@ impl Collector {
         self.system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
-            ProcessRefreshKind::nothing(),
+            ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
         );
         self.system
             .processes()
@@ -33,7 +33,13 @@ impl Collector {
             .map(|(pid, process)| {
                 let pid = pid.as_u32();
                 let usage = resource_usage(pid);
+                let footprint = usage.as_ref().map(|u| u.ri_phys_footprint);
+                let ram_bytes = footprint.or_else(|| resident_size(pid));
                 Reading {
+                    origin: process
+                        .exe()
+                        .and_then(|path| path.to_str())
+                        .map_or(Origin::Unknown, |path| Origin::Mac(path.into())),
                     pid,
                     name: process.name().to_string_lossy().into_owned(),
                     started: usage.as_ref().map(|u| u.ri_proc_start_abstime),
@@ -42,8 +48,8 @@ impl Collector {
                             (u.ri_user_time + u.ri_system_time) as f64 * self.seconds_per_tick,
                         )
                     }),
-                    ram_bytes: usage.map(|u| u.ri_phys_footprint),
-                    ram_approximate: false,
+                    ram_bytes,
+                    ram_approximate: footprint.is_none() && ram_bytes.is_some(),
                 }
             })
             .collect()
@@ -59,6 +65,22 @@ fn resource_usage(pid: u32) -> Option<libc::rusage_info_v2> {
         let status =
             libc::proc_pid_rusage(pid as i32, libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast());
         (status == 0).then(|| usage.assume_init())
+    }
+}
+
+fn resident_size(pid: u32) -> Option<u64> {
+    let mut info = MaybeUninit::<libc::proc_taskinfo>::uninit();
+    let size = size_of::<libc::proc_taskinfo>() as i32;
+    // SAFETY: read only after the kernel fills the entire task info record.
+    unsafe {
+        let written = libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDTASKINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        );
+        (written == size).then(|| info.assume_init().pti_resident_size)
     }
 }
 
