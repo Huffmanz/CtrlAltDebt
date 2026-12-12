@@ -145,6 +145,7 @@ struct MacPair {
     upper_gb: u32,
     lower_usd: f64,
     upper_usd: f64,
+    storage: crate::prices::StorageUpgrade,
     variants: Vec<(String, u32)>,
 }
 
@@ -184,6 +185,12 @@ pub(crate) fn add_macs(offers: &mut Vec<Offer>) {
                     retrieved: *retrieved,
                 });
             }
+            offers.push(Offer {
+                hardware: hardware.clone(),
+                price: Price::StorageUpgrade(pair.storage.clone()),
+                source: pair.source.clone(),
+                retrieved: week_end(&pair.date).expect("reviewed list date"),
+            });
             offers.push(Offer {
                 hardware,
                 price: Price::Upgrade {

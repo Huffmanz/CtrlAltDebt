@@ -12,6 +12,13 @@
     "upper_gb": 48,
     "lower_usd": 2499,
     "upper_usd": 2899,
+    "storage": {
+      "ram_gb": 48,
+      "lower_gb": 512,
+      "upper_gb": 1000,
+      "lower_usd": 2899,
+      "upper_usd": 3099
+    },
     "variants": [["MX2X3LL/A",24],["MX2Y3LL/A",48],["MX2T3LL/A",24],["MX2U3LL/A",48]]
   }
 ]

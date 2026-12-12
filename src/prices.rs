@@ -31,6 +31,12 @@ pub enum Hardware {
         #[serde(default, skip_serializing)]
         mount: std::path::PathBuf,
     },
+    // Local association only. Prices are keyed by the full Mac configuration.
+    BuiltInStorage {
+        ssd: String,
+        #[serde(skip)]
+        mount: std::path::PathBuf,
+    },
     Mac {
         model: String,
         chip: String,
@@ -47,16 +53,31 @@ pub enum Price {
     Replacement {
         usd: f64,
     },
+    ComparableDrive {
+        model: String,
+        usd: f64,
+        capacity_gb: u64,
+    },
     ComparableCpu {
         model: String,
         usd: f64,
     },
+    StorageUpgrade(StorageUpgrade),
     Upgrade {
         lower_gb: u32,
         upper_gb: u32,
         lower_usd: f64,
         upper_usd: f64,
     },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StorageUpgrade {
+    pub ram_gb: u32,
+    pub lower_gb: u32,
+    pub upper_gb: u32,
+    pub lower_usd: f64,
+    pub upper_usd: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -76,6 +97,69 @@ enum Resource {
 const DAY: i64 = 86_400;
 
 impl Hardware {
+    fn mount(&self) -> Option<&Path> {
+        match self {
+            Self::Drive { mount, .. } | Self::BuiltInStorage { mount, .. } => Some(mount),
+            _ => None,
+        }
+    }
+
+    fn holds(&self, quote: &Hardware) -> bool {
+        match (self, quote) {
+            (Self::BuiltInStorage { ssd, .. }, Self::Mac { ssd: model, .. }) => ssd == model,
+            _ => self.matches(quote),
+        }
+    }
+
+    fn same_drive_class(&self, other: &Self) -> bool {
+        matches!((self, other),
+            (Self::Drive { media, interface, capacity_gb, .. },
+             Self::Drive { media: kind, interface: bus, capacity_gb: gb, .. })
+            // Device sizes include a small surplus over the rated decimal capacity.
+            if media == kind && interface == bus && capacity_gb.abs_diff(*gb) <= gb / 200)
+    }
+
+    fn comparable_drive(&self, offers: &[Offer]) -> Option<Offer> {
+        if !matches!(self, Self::Drive { .. }) {
+            return None;
+        }
+        let mut candidates = Vec::new();
+        for offer in offers {
+            let (
+                Self::Drive {
+                    capacity_gb: gb,
+                    model,
+                    ..
+                },
+                Price::Replacement { usd },
+            ) = (&offer.hardware, &offer.price)
+            else {
+                continue;
+            };
+            if self.same_drive_class(&offer.hardware)
+                && !model.trim().is_empty()
+                && offer.drive_rate().is_some()
+            {
+                candidates.push((offer, model, *usd, *gb));
+            }
+        }
+        // Use an actual middle-priced listing from the newest release.
+        let newest = candidates.iter().map(|c| c.0.retrieved).max()?;
+        candidates.retain(|c| c.0.retrieved == newest);
+        candidates.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let (offer, model, usd, capacity_gb) = candidates[candidates.len() / 2];
+        Some(Offer {
+            hardware: self.clone(),
+            price: Price::ComparableDrive {
+                model: model.clone(),
+                usd,
+                capacity_gb,
+            },
+            source: offer.source.clone(),
+            retrieved: newest,
+        })
+    }
+
     fn matches(&self, other: &Self) -> bool {
         match (self, other) {
             (
@@ -85,26 +169,8 @@ impl Hardware {
                     model: m,
                 },
             ) => vendor == v && crate::pricify::cpu_name(model) == crate::pricify::cpu_name(m),
-            (
-                Self::Drive {
-                    model,
-                    media,
-                    interface,
-                    capacity_gb,
-                    ..
-                },
-                Self::Drive {
-                    model: part,
-                    media: kind,
-                    interface: bus,
-                    capacity_gb: gb,
-                    ..
-                },
-            ) => {
-                media == kind
-                    && interface == bus
-                    // Device sizes include a small surplus over the rated decimal capacity.
-                    && capacity_gb.abs_diff(*gb) <= gb / 200
+            (Self::Drive { model, .. }, Self::Drive { model: part, .. }) => {
+                self.same_drive_class(other)
                     && (model.eq_ignore_ascii_case(part)
                         || (part.starts_with("ST")
                             && model.split_once('-').is_some_and(|(base, _)| base == part)))
@@ -115,10 +181,49 @@ impl Hardware {
 }
 
 impl Offer {
+    fn priority(&self, now: i64) -> (bool, i64, bool) {
+        let comparable = match (&self.hardware, &self.price) {
+            (_, Price::ComparableDrive { .. } | Price::ComparableCpu { .. }) => true,
+            (Hardware::Mac { ram_gb, .. }, Price::StorageUpgrade(pair)) => *ram_gb != pair.ram_gb,
+            _ => false,
+        };
+        (
+            now - self.retrieved <= DAY && !comparable,
+            self.retrieved,
+            !comparable,
+        )
+    }
+
     fn rate(&self) -> Option<(Resource, f64)> {
         let (resource, amount) = match (&self.hardware, &self.price) {
             (Hardware::Drive { capacity_gb, .. }, Price::Replacement { usd }) => {
                 (Resource::Drive, usd / *capacity_gb as f64)
+            }
+            (
+                Hardware::Drive {
+                    capacity_gb: installed,
+                    ..
+                },
+                Price::ComparableDrive {
+                    model,
+                    usd,
+                    capacity_gb,
+                },
+            ) if !model.trim().is_empty()
+                && installed.abs_diff(*capacity_gb) <= capacity_gb / 200 =>
+            {
+                (Resource::Drive, usd / *capacity_gb as f64)
+            }
+            (Hardware::Mac { .. }, Price::StorageUpgrade(pair))
+                if pair.upper_gb > pair.lower_gb
+                    && pair.lower_gb > 0
+                    && pair.lower_usd > 0.
+                    && pair.ram_gb > 0 =>
+            {
+                (
+                    Resource::Drive,
+                    (pair.upper_usd - pair.lower_usd) / f64::from(pair.upper_gb - pair.lower_gb),
+                )
             }
             (Hardware::Cpu { .. }, Price::Replacement { usd }) => (Resource::Cpu, *usd),
             (
@@ -168,8 +273,10 @@ impl Offer {
     fn label(&self) -> String {
         let kind = match &self.price {
             Price::Replacement { .. } => "Replacement".into(),
-            Price::ComparableCpu { model, .. } => format!("Comparable · {model}"),
-            Price::Upgrade { .. } => "Upgrade".into(),
+            Price::ComparableDrive { model, .. } | Price::ComparableCpu { model, .. } => {
+                format!("Comparable · {model}")
+            }
+            Price::StorageUpgrade(_) | Price::Upgrade { .. } => "Upgrade".into(),
         };
         let date = time::OffsetDateTime::from_unix_timestamp(self.retrieved)
             .unwrap()
@@ -186,11 +293,14 @@ impl Monitor {
     pub fn apply_quotes(&mut self, hardware: &[Hardware], offers: Vec<Offer>, now: i64) -> bool {
         let mut matched = false;
         let mut best: [Option<Offer>; 2] = [None, None];
-        for offer in offers {
-            if !hardware.iter().any(|h| h.matches(&offer.hardware))
-                || offer.source.trim().is_empty()
-                || !(1..=now).contains(&offer.retrieved)
-            {
+        let mut offers = offers;
+        offers.retain(|o| !o.source.trim().is_empty() && (1..=now).contains(&o.retrieved));
+        let proxies: Vec<_> = hardware
+            .iter()
+            .filter_map(|device| device.comparable_drive(&offers))
+            .collect();
+        for offer in offers.into_iter().chain(proxies) {
+            if !hardware.iter().any(|h| h.matches(&offer.hardware)) {
                 continue;
             }
             let Some((resource, _)) = offer.rate() else {
@@ -198,14 +308,14 @@ impl Monitor {
             };
             if matches!(resource, Resource::Drive) {
                 for device in hardware {
-                    if let Hardware::Drive { mount, .. } = device
-                        && device.matches(&offer.hardware)
+                    if let Some(mount) = device.mount()
+                        && device.holds(&offer.hardware)
                         && self
                             .drive_quotes
                             .get(mount)
-                            .is_none_or(|old| old.retrieved <= offer.retrieved)
+                            .is_none_or(|old| old.priority(now) <= offer.priority(now))
                     {
-                        self.drive_quotes.insert(mount.clone(), offer.clone());
+                        self.drive_quotes.insert(mount.to_owned(), offer.clone());
                         matched = true;
                     }
                 }
@@ -218,16 +328,9 @@ impl Monitor {
             {
                 continue;
             }
-            let priority = |o: &Offer| {
-                (
-                    now - o.retrieved <= DAY,
-                    !matches!(o.price, Price::ComparableCpu { .. }),
-                    o.retrieved,
-                )
-            };
             if best[slot]
                 .as_ref()
-                .is_none_or(|old| priority(&offer) > priority(old))
+                .is_none_or(|old| offer.priority(now) > old.priority(now))
             {
                 best[slot] = Some(offer);
             }
@@ -251,17 +354,36 @@ impl Monitor {
 
     pub fn drive_label(&self, mount: &Path) -> Option<String> {
         let quote = self.drive_quotes.get(mount)?;
-        let Hardware::Drive {
-            model, capacity_gb, ..
-        } = &quote.hardware
-        else {
-            return None;
-        };
-        let Price::Replacement { usd } = &quote.price else {
-            return None;
+        let basis = match (&quote.hardware, &quote.price) {
+            (
+                Hardware::Drive {
+                    model, capacity_gb, ..
+                },
+                Price::Replacement { usd },
+            ) => format!("Replacement · {model} · ${usd:.2} / {capacity_gb} GB"),
+            (
+                _,
+                Price::ComparableDrive {
+                    model,
+                    usd,
+                    capacity_gb,
+                },
+            ) => format!("Comparable · {model} · ${usd:.2} / {capacity_gb} GB"),
+            (Hardware::Mac { ram_gb, .. }, Price::StorageUpgrade(pair)) => {
+                let kind = if *ram_gb == pair.ram_gb {
+                    "Upgrade"
+                } else {
+                    "Comparable upgrade"
+                };
+                format!(
+                    "{kind} · {} GB RAM · (${:.2} − ${:.2}) / ({} − {}) GB",
+                    pair.ram_gb, pair.upper_usd, pair.lower_usd, pair.upper_gb, pair.lower_gb
+                )
+            }
+            _ => return None,
         };
         Some(format!(
-            "Replacement · {model} · ${usd:.2} / {capacity_gb} GB = ${:.5}/GB · {} · {}",
+            "{basis} = ${:.5}/GB · {} · {}",
             quote.drive_rate()?,
             quote.source,
             time::OffsetDateTime::from_unix_timestamp(quote.retrieved)
@@ -296,10 +418,14 @@ impl Monitor {
     }
 
     pub fn refresh_due_for(&self, hardware: &[Hardware], now: i64, manual: bool) -> bool {
-        self.refresh_due(now,manual) || hardware.iter().any(|device| {
-            matches!(device, Hardware::Drive {mount,..} if self.drive_quotes.get(mount)
-                .is_none_or(|quote| !device.matches(&quote.hardware) || now - quote.retrieved > DAY))
-        })
+        self.refresh_due(now, manual)
+            || hardware.iter().any(|device| {
+                device.mount().is_some_and(|mount| {
+                    self.drive_quotes.get(mount).is_none_or(|quote| {
+                        !device.holds(&quote.hardware) || now - quote.retrieved > DAY
+                    })
+                })
+            })
     }
 
     pub fn load_quotes(&mut self, hardware: &[Hardware], path: &Path, now: i64) {

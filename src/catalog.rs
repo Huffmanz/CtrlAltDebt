@@ -37,6 +37,7 @@ fn hardware() -> Option<Vec<Hardware>> {
             "SPHardwareDataType",
             "SPDisplaysDataType",
             "SPNVMeDataType",
+            "SPStorageDataType",
             "-json",
         ])
         .output()
@@ -57,7 +58,8 @@ fn hardware() -> Option<Vec<Hardware>> {
                 .as_str()
                 .is_some_and(|s| s.starts_with("APPLE SSD"))
         })?;
-    Some(vec![Hardware::Mac {
+    let ssd = disk["device_model"].as_str()?;
+    let mut parts = vec![Hardware::Mac {
         model: mac["machine_model"].as_str()?.into(),
         variant: mac["model_number"].as_str()?.into(),
         chip: chip.into(),
@@ -74,8 +76,24 @@ fn hardware() -> Option<Vec<Hardware>> {
             .strip_suffix(" GB")?
             .parse()
             .ok()?,
-        ssd: disk["device_model"].as_str()?.into(),
-    }])
+        ssd: ssd.into(),
+    }];
+    // An external startup volume can also be mounted at /.
+    for volume in data["SPStorageDataType"].as_array().into_iter().flatten() {
+        let drive = &volume["physical_drive"];
+        if drive["is_internal_disk"] == "yes"
+            && drive["device_name"] == ssd
+            && let Some(mount) = volume["mount_point"]
+                .as_str()
+                .filter(|s| s.starts_with('/'))
+        {
+            parts.push(Hardware::BuiltInStorage {
+                ssd: ssd.into(),
+                mount: mount.into(),
+            });
+        }
+    }
+    Some(parts)
 }
 
 #[cfg(windows)]
@@ -149,7 +167,7 @@ fn fetch() -> Response {
     }
     let mut offers = Vec::new();
     for site in pricify::SITES {
-        // Apple configurations use only the reviewed CPU proxy and RAM pair.
+        // Apple configurations use only the reviewed CPU proxy and upgrade pairs.
         if cfg!(target_os = "macos") && site != "cpu.live" {
             continue;
         }

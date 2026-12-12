@@ -57,18 +57,40 @@ fn only_an_identified_kit_prices_ram() {
 #[test]
 fn reviewed_mac_uses_weekly_proxy_and_separately_dated_upgrade() {
     let mut m = Monitor::new(1);
-    let hardware = [Hardware::Mac {
-        model: "Mac16,7".into(),
-        chip: "Apple M4 Pro".into(),
-        cpu_cores: 14,
-        gpu_cores: 20,
-        variant: "MX2X3LL/A".into(),
-        ssd: "APPLE SSD AP0512Z".into(),
-        ram_gb: 24,
-    }];
+    let mut hardware = [
+        Hardware::Mac {
+            model: "Mac16,7".into(),
+            chip: "Apple M4 Pro".into(),
+            cpu_cores: 14,
+            gpu_cores: 20,
+            variant: "MX2X3LL/A".into(),
+            ssd: "APPLE SSD AP0512Z".into(),
+            ram_gb: 24,
+        },
+        Hardware::BuiltInStorage {
+            ssd: "APPLE SSD AP0512Z".into(),
+            mount: "/".into(),
+        },
+    ];
     let temp = tempfile::tempdir().unwrap();
     m.load_quotes(&hardware, &temp.path().join("empty.json"), NOW);
     assert_eq!(m.prices(), (None, Some(400. / 24.)));
+    let label = m.drive_label(std::path::Path::new("/")).unwrap();
+    for text in [
+        "Comparable",
+        "48 GB RAM",
+        "512",
+        "1000",
+        "0.40984",
+        "Insight",
+        "2026-02-06",
+    ] {
+        assert!(label.contains(text), "{label}");
+    }
+    assert!(
+        m.drive_label(std::path::Path::new("/Volumes/USB"))
+            .is_none()
+    );
     let offers = weekly(
         "cpu.live",
         json!([{"maker":"AMD","model":"Ryzen 9 9950X","category":"cpu","typical_price_end":520,"retailers_in_stock_end":2}]),
@@ -77,6 +99,21 @@ fn reviewed_mac_uses_weekly_proxy_and_separately_dated_upgrade() {
     assert_eq!(m.prices(), (Some(520.), Some(400. / 24.)));
     assert!(m.quote_labels()[0].contains("Comparable"));
     assert!(m.quote_labels()[1].contains("2026-02-06"));
+
+    if let Hardware::Mac {
+        variant, ram_gb, ..
+    } = &mut hardware[0]
+    {
+        *variant = "MX2Y3LL/A".into();
+        *ram_gb = 48;
+    }
+    let mut exact = Monitor::new(1);
+    exact.load_quotes(&hardware, &temp.path().join("empty.json"), NOW);
+    let label = exact.drive_label(std::path::Path::new("/")).unwrap();
+    assert!(
+        label.starts_with("Upgrade") && label.contains("0.40984"),
+        "{label}"
+    );
 }
 
 #[test]
@@ -192,4 +229,125 @@ fn fresh_live_prices_do_not_prevent_a_missing_or_stale_drive_refresh() {
     assert!(m.refresh_due_for(&parts, NOW, false));
     m.apply_quotes(&parts, vec![quote(2, NOW)], NOW);
     assert!(!m.refresh_due_for(&parts, NOW, false));
+}
+
+#[test]
+fn selected_app_prices_each_drive_and_marks_missing_contributions() {
+    use ctrl_alt_debt::{Footprint, Origin, Reading};
+    use std::path::Path;
+    let mut m = Monitor::new(1);
+    m.set_prices("", "10");
+    m.sample(
+        std::time::Duration::ZERO,
+        vec![Reading {
+            origin: Origin::Mac("/A.app/Contents/A".into()),
+            pid: 1,
+            started: Some(1),
+            name: "A".into(),
+            cpu_time: None,
+            ram_bytes: Some(1_000_000_000),
+            ram_approximate: false,
+        }],
+    );
+    m.set_footprint(
+        "/A.app",
+        Footprint {
+            drives: [
+                ("C:/".into(), 25_000_000_000),
+                ("D:/".into(), 100_000_000_000),
+            ]
+            .into(),
+            incomplete: false,
+        },
+    );
+    m.toggle(0);
+    let parts = [
+        Hardware::Drive {
+            model: "OEM".into(),
+            media: "SSD".into(),
+            interface: "NVME".into(),
+            capacity_gb: 1000,
+            mount: "C:/".into(),
+        },
+        Hardware::Drive {
+            model: "ST8000".into(),
+            media: "HDD".into(),
+            interface: "SATA".into(),
+            capacity_gb: 8000,
+            mount: "D:/".into(),
+        },
+    ];
+    let hdd = weekly(
+        "hdd.live",
+        json!([{"maker":"Seagate","name":"8TB SATA","category":"hdd","part_number":"ST8000","retailers_in_stock_end":1,"typical_price_end":320}]),
+    );
+    m.apply_quotes(&parts, hdd, NOW);
+    let app = m.selected().unwrap();
+    assert_eq!(app.storage.estimate.value, Some(4.));
+    assert_eq!(app.combined.value, Some(14.));
+    assert!(app.storage.estimate.partial && app.combined.partial);
+    let ssd = weekly(
+        "ssd.live",
+        json!([
+            {"maker":"Test","name":"1TB SATA","category":"ssd","part_number":"OTHER","retailers_in_stock_end":1,"typical_price_end":10},
+            {"maker":"Test","name":"1TB NVMe","category":"ssd","part_number":"PRO","retailers_in_stock_end":1,"typical_price_end":120}
+        ]),
+    );
+    m.apply_quotes(&parts, ssd, NOW);
+    let app = m.selected().unwrap();
+    assert_eq!(app.storage.drives[0].value, Some(3.));
+    assert_eq!(app.storage.drives[1].value, Some(4.));
+    assert_eq!(app.combined.value, Some(17.));
+    assert!(!app.storage.estimate.partial && !app.combined.partial);
+    let label = m.drive_label(Path::new("C:/")).unwrap();
+    for text in ["Comparable", "PRO", "Pricify", "2026-12-06"] {
+        assert!(label.contains(text), "{label}");
+    }
+}
+
+#[test]
+fn fresh_exact_drive_survives_a_comparable_and_offline_restart() {
+    let mount = std::path::Path::new("D:/");
+    let parts = [Hardware::Drive {
+        model: "EXACT".into(),
+        media: "SSD".into(),
+        interface: "NVME".into(),
+        capacity_gb: 1000,
+        mount: mount.into(),
+    }];
+    let exact = Offer {
+        hardware: parts[0].clone(),
+        source: "Retailer".into(),
+        retrieved: NOW - 60,
+        price: Price::Replacement { usd: 90. },
+    };
+    let mut proxy = exact.clone();
+    if let Hardware::Drive { model, .. } = &mut proxy.hardware {
+        *model = "OTHER".into();
+    }
+    proxy.retrieved = NOW;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prices.json");
+    let mut m = Monitor::new(1);
+    m.refresh(&parts, &path, Ok(vec![exact, proxy.clone()]), NOW)
+        .unwrap();
+    let mut reopened = Monitor::new(1);
+    reopened.load_quotes(&parts, &path, NOW + 100_000);
+    assert!(
+        reopened
+            .refresh(&parts, &path, Err("Offline"), NOW + 100_000)
+            .is_err()
+    );
+    let label = reopened.drive_label(mount).unwrap();
+    assert!(label.contains("Replacement · EXACT"), "{label}");
+
+    // A later week may already be over a day old when the app reopens.
+    proxy.retrieved = NOW + 604_800;
+    reopened.apply_quotes(&parts, vec![proxy], NOW + 800_000);
+    assert!(
+        reopened
+            .drive_label(mount)
+            .unwrap()
+            .contains("Comparable · OTHER")
+    );
 }

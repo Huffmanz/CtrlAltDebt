@@ -782,7 +782,7 @@ impl Desktop {
                         });
                     }
                 });
-                if app.storage.estimate.value.is_some() && app.usage.value.is_some() {
+                if app.storage.bytes.is_some() && app.combined.value.is_some() {
                     ui.horizontal(|ui| {
                         ui.strong("Live + storage");
                         amount(ui, app.combined);
@@ -814,6 +814,8 @@ impl Desktop {
                                 ui.weak("Manual · clear both fields to reset");
                             } else if let Some(label) = self.monitor.drive_label(&part.drive) {
                                 ui.weak(label);
+                            } else {
+                                ui.colored_label(WARNING, "Drive price unavailable");
                             }
                             if cost.changed() || capacity.changed() {
                                 edit = Some((part.drive.clone(), price));
