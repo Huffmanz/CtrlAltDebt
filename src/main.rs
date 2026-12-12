@@ -7,6 +7,8 @@ mod platform;
 #[path = "windows.rs"]
 mod platform;
 
+mod catalog;
+
 use ctrl_alt_debt::{App, Footprint, Monitor, Ranking, Reading, Row};
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -41,6 +43,7 @@ fn main() -> eframe::Result {
 struct Desktop {
     installs: HashMap<String, Install>,
     monitor: Monitor,
+    lookup: catalog::Lookup,
     snapshots: Receiver<(Duration, Vec<Reading>)>,
     cpu: String,
     ram: String,
@@ -50,10 +53,8 @@ struct Desktop {
 
 impl Desktop {
     fn new(ctx: egui::Context) -> std::io::Result<Self> {
-        let mut monitor = Monitor::new(platform::logical_cpus()?);
-        let cpu = "400".to_owned();
-        let ram = "10".to_owned();
-        monitor.set_prices(&cpu, &ram);
+        let monitor = Monitor::new(platform::logical_cpus()?);
+        let lookup = catalog::Lookup::new(&ctx);
         let (tx, snapshots) = sync_channel(1);
         thread::spawn(move || {
             let mut collector = platform::Collector::new();
@@ -74,8 +75,9 @@ impl Desktop {
             snapshots,
             filter: String::new(),
             system: false,
-            cpu,
-            ram,
+            lookup,
+            cpu: String::new(),
+            ram: String::new(),
         })
     }
 }
@@ -113,27 +115,57 @@ impl eframe::App for Desktop {
                 ui.weak("Updated every second");
             });
             ui.add_space(14.);
-            egui::Frame::group(ui.style()).inner_margin(12).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.strong("Manual prices · USD");
-                    ui.separator();
-                    ui.label("CPU  $");
-                    let cpu = ui.add(egui::TextEdit::singleline(&mut self.cpu).desired_width(80.).hint_text("Unpriced"));
-                    ui.label("RAM  $");
-                    let ram = ui.add(egui::TextEdit::singleline(&mut self.ram).desired_width(80.).hint_text("Unpriced"));
-                    ui.label("per GB");
-                    if cpu.changed() || ram.changed() {
+            egui::Frame::group(ui.style())
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.strong("Hardware Prices · U.S. USD");
+                        self.lookup.controls(ui, &mut self.monitor);
+                        ui.weak("Clear an override to use the quote.");
+                    });
+                    let mut changed = false;
+                    let [cpu, ram] = self.monitor.quote_labels();
+                    for (resource, input, quote) in [
+                        ("CPU", &mut self.cpu, cpu),
+                        ("RAM / GB", &mut self.ram, ram),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.add_sized([75., 20.], egui::Label::new(resource));
+                            ui.label("$");
+                            changed |= ui
+                                .add(
+                                    egui::TextEdit::singleline(input)
+                                        .desired_width(80.)
+                                        .hint_text("Override"),
+                                )
+                                .changed();
+                            if !input.trim().is_empty() {
+                                if ctrl_alt_debt::prices::manual_price(input).is_some() {
+                                    ui.colored_label(MINT, "Manual");
+                                } else {
+                                    ui.colored_label(Color32::LIGHT_RED, "Invalid override");
+                                }
+                            }
+                            ui.label(quote);
+                        });
+                    }
+                    if changed {
                         self.monitor.set_prices(&self.cpu, &self.ram);
                     }
                 });
-                ui.weak("Starting prices are examples. Clear a field to exclude that resource from the ranking.");
-            });
             ui.add_space(14.);
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.system, false, "Running apps");
                 ui.selectable_value(&mut self.system, true, "System & unmatched");
-                if !self.system && ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter apps by name")).changed() {
+                if !self.system
+                    && ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.filter)
+                                .hint_text("Filter apps by name"),
+                        )
+                        .changed()
+                {
                     self.monitor.set_filter(&self.filter);
                 }
             });

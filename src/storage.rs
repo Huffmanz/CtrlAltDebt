@@ -37,8 +37,8 @@ pub struct DrivePrice {
 
 impl DrivePrice {
     fn value_for_bytes(&self, bytes: u64) -> Option<f64> {
-        let gb = super::price(&self.capacity_gb).filter(|gb| *gb > 0.)?;
-        let value = bytes as f64 / 1e9 / gb * super::price(&self.usd)?;
+        let gb = crate::prices::manual_price(&self.capacity_gb).filter(|gb| *gb > 0.)?;
+        let value = bytes as f64 / 1e9 / gb * crate::prices::manual_price(&self.usd)?;
         value.is_finite().then_some(value)
     }
 }
