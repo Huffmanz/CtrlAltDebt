@@ -1,3 +1,4 @@
+pub mod prices;
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
@@ -188,8 +189,8 @@ pub struct Monitor {
     history: HashMap<(u32, u64), (Duration, CpuWindow)>,
     apps: Vec<App>,
     unmatched: Vec<Row>,
-    cpu_price: Option<f64>,
-    ram_price: Option<f64>,
+    manual: (Option<f64>, Option<f64>),
+    quotes: [Option<prices::Offer>; 2],
 }
 
 impl Monitor {
@@ -202,25 +203,18 @@ impl Monitor {
             history: HashMap::new(),
             apps: vec![],
             unmatched: vec![],
-            cpu_price: None,
-            ram_price: None,
+            manual: (None, None),
+            quotes: [None, None],
         }
     }
 
     pub fn set_prices(&mut self, cpu: &str, ram_per_gb: &str) {
-        let price = |text: &str| {
-            text.trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|p| p.is_finite() && *p >= 0.0)
-        };
-        self.cpu_price = price(cpu);
-        self.ram_price = price(ram_per_gb);
+        self.manual = (prices::manual_price(cpu), prices::manual_price(ram_per_gb));
         self.rank();
     }
 
     pub fn heading(&self) -> &'static str {
-        match (self.cpu_price, self.ram_price) {
+        match self.prices() {
             (Some(_), Some(_)) => "Live value",
             (Some(_), None) => "CPU value",
             (None, Some(_)) => "RAM value",
@@ -321,20 +315,17 @@ impl Monitor {
         rows
     }
 
-    pub fn prices(&self) -> (Option<f64>, Option<f64>) {
-        (self.cpu_price, self.ram_price)
-    }
-
     fn rank(&mut self) {
+        let (cpu, ram) = self.prices();
         for row in self
             .unmatched
             .iter_mut()
             .chain(self.apps.iter_mut().flat_map(|app| &mut app.processes))
         {
-            row.usage.price(self.cpu_price, self.ram_price);
+            row.usage.price(cpu, ram);
         }
         for app in &mut self.apps {
-            app.usage.price(self.cpu_price, self.ram_price);
+            app.usage.price(cpu, ram);
             app.usage.partial = app.processes.iter().any(|row| row.usage.partial);
         }
         self.unmatched.sort_by(|a, b| {

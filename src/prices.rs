@@ -1,0 +1,216 @@
+use crate::Monitor;
+use std::{fs, path::Path};
+
+pub fn manual_price(text: &str) -> Option<f64> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite() && *n >= 0.)
+}
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Hardware {
+    Cpu {
+        vendor: String,
+        model: String,
+    },
+    Kit {
+        part: String,
+        modules: u32,
+        module_gb: u32,
+        memory_type: u32,
+        speed: u32,
+        form: u32,
+    },
+    Mac {
+        model: String,
+        chip: String,
+        cpu_cores: u32,
+        gpu_cores: u32,
+        variant: String,
+        ssd: String,
+        ram_gb: u32,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Price {
+    Replacement {
+        usd: f64,
+    },
+    ComparableCpu {
+        model: String,
+        usd: f64,
+    },
+    Upgrade {
+        lower_gb: u32,
+        upper_gb: u32,
+        lower_usd: f64,
+        upper_usd: f64,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Offer {
+    pub hardware: Hardware,
+    pub source: String,
+    pub retrieved: i64,
+    pub price: Price,
+}
+
+impl Offer {
+    fn rate(&self) -> Option<f64> {
+        let amount = match (&self.hardware, &self.price) {
+            (Hardware::Cpu { .. }, Price::Replacement { usd }) => *usd,
+            (
+                Hardware::Kit {
+                    modules, module_gb, ..
+                },
+                Price::Replacement { usd },
+            ) => usd / (f64::from(*modules) * f64::from(*module_gb)),
+            (Hardware::Cpu { .. } | Hardware::Mac { .. }, Price::ComparableCpu { model, usd })
+                if !model.trim().is_empty() =>
+            {
+                *usd
+            }
+            (
+                Hardware::Mac { ram_gb, .. },
+                Price::Upgrade {
+                    lower_gb,
+                    upper_gb,
+                    lower_usd,
+                    upper_usd,
+                },
+            ) if lower_gb < upper_gb
+                && *lower_gb > 0
+                && *lower_usd > 0.
+                && (ram_gb == lower_gb || ram_gb == upper_gb) =>
+            {
+                (upper_usd - lower_usd) / f64::from(upper_gb - lower_gb)
+            }
+            _ => return None,
+        };
+        (amount.is_finite() && amount > 0.).then_some(amount)
+    }
+
+    fn label(&self) -> String {
+        let kind = match &self.price {
+            Price::Replacement { .. } => "Replacement".into(),
+            Price::ComparableCpu { model, .. } => format!("Comparable · {model}"),
+            Price::Upgrade { .. } => "Upgrade".into(),
+        };
+        let date = time::OffsetDateTime::from_unix_timestamp(self.retrieved)
+            .unwrap()
+            .date();
+        format!(
+            "${:.2} · {kind} · {} · {date}",
+            self.rate().unwrap(),
+            self.source
+        )
+    }
+}
+
+impl Monitor {
+    pub fn apply_quotes(&mut self, hardware: &[Hardware], offers: Vec<Offer>, now: i64) -> bool {
+        let mut matched = false;
+        let mut best: [Option<Offer>; 2] = [None, None];
+        for offer in offers {
+            if !hardware.contains(&offer.hardware)
+                || offer.source.trim().is_empty()
+                || !(1..=now).contains(&offer.retrieved)
+                || offer.rate().is_none()
+            {
+                continue;
+            }
+            let slot = usize::from(
+                matches!(offer.price, Price::Upgrade { .. })
+                    || matches!(offer.hardware, Hardware::Kit { .. }),
+            );
+            let priority =
+                |o: &Offer| (!matches!(o.price, Price::ComparableCpu { .. }), o.retrieved);
+            if best[slot]
+                .as_ref()
+                .is_none_or(|old| priority(&offer) > priority(old))
+            {
+                best[slot] = Some(offer);
+            }
+        }
+        for (slot, candidate) in best.into_iter().enumerate() {
+            let Some(offer) = candidate else { continue };
+            if self.quotes[slot]
+                .as_ref()
+                .is_none_or(|old| offer.retrieved >= old.retrieved)
+            {
+                self.quotes[slot] = Some(offer);
+                matched = true;
+            }
+        }
+        self.rank();
+        matched
+    }
+
+    pub fn prices(&self) -> (Option<f64>, Option<f64>) {
+        let [cpu, ram] = self
+            .quotes
+            .each_ref()
+            .map(|q| q.as_ref().and_then(Offer::rate));
+        (self.manual.0.or(cpu), self.manual.1.or(ram))
+    }
+
+    pub fn quote_labels(&self) -> [String; 2] {
+        self.quotes.each_ref().map(|q| {
+            q.as_ref()
+                .map_or_else(|| "Unavailable".into(), Offer::label)
+        })
+    }
+}
+
+// The shared catalog contains only reviewed, in-stock US offers. The same
+// envelope on disk prevents another market or currency being read as USD.
+#[derive(Serialize, Deserialize)]
+pub enum Catalog {
+    #[serde(rename = "US-USD")]
+    UsUsd(Vec<Offer>),
+}
+
+impl Monitor {
+    pub fn refresh_due(&self, now: i64, manual: bool) -> bool {
+        manual
+            || self
+                .quotes
+                .iter()
+                .any(|q| q.as_ref().is_none_or(|o| now - o.retrieved > 86_400))
+    }
+
+    pub fn load_quotes(&mut self, hardware: &[Hardware], path: &Path, now: i64) {
+        if let Ok(bytes) = fs::read(path)
+            && let Ok(Catalog::UsUsd(offers)) = serde_json::from_slice(&bytes)
+        {
+            self.apply_quotes(hardware, offers, now);
+        }
+    }
+
+    pub fn refresh(
+        &mut self,
+        hardware: &[Hardware],
+        path: &Path,
+        response: Result<Vec<Offer>, &'static str>,
+        now: i64,
+    ) -> Result<(), &'static str> {
+        let offers = response?;
+        if !self.apply_quotes(hardware, offers, now) {
+            return Err("No matching updates");
+        }
+        let save = || -> std::io::Result<()> {
+            let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+            fs::create_dir_all(parent)?;
+            let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+            let saved = self.quotes.iter().flatten().cloned().collect();
+            serde_json::to_writer(&mut tmp, &Catalog::UsUsd(saved))?;
+            tmp.persist(path)?;
+            Ok(())
+        };
+        save().map_err(|_| "Could not save prices")
+    }
+}
