@@ -59,20 +59,30 @@ pub struct Offer {
     pub price: Price,
 }
 
+enum Resource {
+    Cpu,
+    Ram,
+}
+
+const DAY: i64 = 86_400;
+
 impl Offer {
-    fn rate(&self) -> Option<f64> {
-        let amount = match (&self.hardware, &self.price) {
-            (Hardware::Cpu { .. }, Price::Replacement { usd }) => *usd,
+    fn rate(&self) -> Option<(Resource, f64)> {
+        let (resource, amount) = match (&self.hardware, &self.price) {
+            (Hardware::Cpu { .. }, Price::Replacement { usd }) => (Resource::Cpu, *usd),
             (
                 Hardware::Kit {
                     modules, module_gb, ..
                 },
                 Price::Replacement { usd },
-            ) => usd / (f64::from(*modules) * f64::from(*module_gb)),
+            ) => (
+                Resource::Ram,
+                usd / (f64::from(*modules) * f64::from(*module_gb)),
+            ),
             (Hardware::Cpu { .. } | Hardware::Mac { .. }, Price::ComparableCpu { model, usd })
                 if !model.trim().is_empty() =>
             {
-                *usd
+                (Resource::Cpu, *usd)
             }
             (
                 Hardware::Mac { ram_gb, .. },
@@ -87,11 +97,14 @@ impl Offer {
                 && *lower_usd > 0.
                 && (ram_gb == lower_gb || ram_gb == upper_gb) =>
             {
-                (upper_usd - lower_usd) / f64::from(upper_gb - lower_gb)
+                (
+                    Resource::Ram,
+                    (upper_usd - lower_usd) / f64::from(upper_gb - lower_gb),
+                )
             }
             _ => return None,
         };
-        (amount.is_finite() && amount > 0.).then_some(amount)
+        (amount.is_finite() && amount > 0.).then_some((resource, amount))
     }
 
     fn label(&self) -> String {
@@ -105,7 +118,7 @@ impl Offer {
             .date();
         format!(
             "${:.2} · {kind} · {} · {date}",
-            self.rate().unwrap(),
+            self.rate().unwrap().1,
             self.source
         )
     }
@@ -119,16 +132,26 @@ impl Monitor {
             if !hardware.contains(&offer.hardware)
                 || offer.source.trim().is_empty()
                 || !(1..=now).contains(&offer.retrieved)
-                || offer.rate().is_none()
             {
                 continue;
             }
-            let slot = usize::from(
-                matches!(offer.price, Price::Upgrade { .. })
-                    || matches!(offer.hardware, Hardware::Kit { .. }),
-            );
-            let priority =
-                |o: &Offer| (!matches!(o.price, Price::ComparableCpu { .. }), o.retrieved);
+            let Some((resource, _)) = offer.rate() else {
+                continue;
+            };
+            let slot = resource as usize;
+            if self.quotes[slot]
+                .as_ref()
+                .is_some_and(|old| old.retrieved > offer.retrieved)
+            {
+                continue;
+            }
+            let priority = |o: &Offer| {
+                (
+                    now - o.retrieved <= DAY,
+                    !matches!(o.price, Price::ComparableCpu { .. }),
+                    o.retrieved,
+                )
+            };
             if best[slot]
                 .as_ref()
                 .is_none_or(|old| priority(&offer) > priority(old))
@@ -138,13 +161,8 @@ impl Monitor {
         }
         for (slot, candidate) in best.into_iter().enumerate() {
             let Some(offer) = candidate else { continue };
-            if self.quotes[slot]
-                .as_ref()
-                .is_none_or(|old| offer.retrieved >= old.retrieved)
-            {
-                self.quotes[slot] = Some(offer);
-                matched = true;
-            }
+            self.quotes[slot] = Some(offer);
+            matched = true;
         }
         self.rank();
         matched
@@ -154,7 +172,7 @@ impl Monitor {
         let [cpu, ram] = self
             .quotes
             .each_ref()
-            .map(|q| q.as_ref().and_then(Offer::rate));
+            .map(|q| q.as_ref().and_then(Offer::rate).map(|(_, amount)| amount));
         (self.manual.0.or(cpu), self.manual.1.or(ram))
     }
 
@@ -180,7 +198,7 @@ impl Monitor {
             || self
                 .quotes
                 .iter()
-                .any(|q| q.as_ref().is_none_or(|o| now - o.retrieved > 86_400))
+                .any(|q| q.as_ref().is_none_or(|o| now - o.retrieved > DAY))
     }
 
     pub fn load_quotes(&mut self, hardware: &[Hardware], path: &Path, now: i64) {

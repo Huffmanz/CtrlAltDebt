@@ -50,8 +50,8 @@ struct Desktop {
 
 impl Desktop {
     fn new(ctx: egui::Context) -> std::io::Result<Self> {
-        let mut monitor = Monitor::new(platform::logical_cpus()?);
-        let lookup = catalog::Lookup::new(&mut monitor, &ctx);
+        let monitor = Monitor::new(platform::logical_cpus()?);
+        let lookup = catalog::Lookup::new(&ctx);
         let (tx, snapshots) = sync_channel(1);
         thread::spawn(move || {
             let mut collector = platform::Collector::new();

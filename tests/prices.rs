@@ -181,3 +181,31 @@ fn cached_quotes_survive_offline_relaunch_and_partial_refresh_without_resetting_
     other.load_quotes(&[], &path, NOW + 900000);
     assert_eq!(other.heading(), "Unpriced");
 }
+
+#[test]
+fn an_obsolete_replacement_cannot_hide_a_newer_comparable() {
+    let hardware = [Hardware::Cpu {
+        vendor: "Test".into(),
+        model: "Fast 5X".into(),
+    }];
+    let cpu = |price, retrieved| Offer {
+        hardware: hardware[0].clone(),
+        retrieved,
+        ..offer(price)
+    };
+    let proxy = |usd| Price::ComparableCpu {
+        model: "Proxy".into(),
+        usd,
+    };
+    let mut m = Monitor::new(1);
+    m.apply_quotes(&hardware, vec![cpu(proxy(100.), NOW)], NOW);
+    m.apply_quotes(
+        &hardware,
+        vec![
+            cpu(Price::Replacement { usd: 150. }, NOW - 100),
+            cpu(proxy(120.), NOW + 100),
+        ],
+        NOW + 100,
+    );
+    assert_eq!(m.prices(), (Some(120.), None));
+}

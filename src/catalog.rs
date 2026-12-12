@@ -129,15 +129,20 @@ fn fetch(url: &str) -> Response {
     Ok(offers)
 }
 
+enum Event {
+    Detected(Vec<Hardware>),
+    Fetched(Response),
+}
+
 pub struct Lookup {
     hardware: Vec<Hardware>,
     path: PathBuf,
-    pending: Option<Receiver<Response>>,
+    pending: Option<Receiver<Event>>,
     status: &'static str,
 }
 
 impl Lookup {
-    pub fn new(monitor: &mut Monitor, ctx: &egui::Context) -> Self {
+    pub fn new(ctx: &egui::Context) -> Self {
         #[cfg(windows)]
         let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
         #[cfg(target_os = "macos")]
@@ -149,14 +154,30 @@ impl Lookup {
             hardware: vec![],
             path,
             pending: None,
-            status: "",
+            status: "No price provider configured",
         };
         if lookup.path.exists() || URL.is_some() {
-            lookup.hardware = hardware().unwrap_or_default();
-            monitor.load_quotes(&lookup.hardware, &lookup.path, now());
+            lookup.start(ctx, "Detecting hardware…", || {
+                Event::Detected(hardware().unwrap_or_default())
+            });
         }
-        lookup.request(monitor, ctx, false);
         lookup
+    }
+
+    fn start(
+        &mut self,
+        ctx: &egui::Context,
+        status: &'static str,
+        work: impl FnOnce() -> Event + Send + 'static,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(work());
+            ctx.request_repaint();
+        });
+        self.pending = Some(rx);
+        self.status = status;
     }
 
     fn request(&mut self, monitor: &Monitor, ctx: &egui::Context, manual: bool) {
@@ -171,14 +192,9 @@ impl Lookup {
             self.status = "Hardware unavailable";
             return;
         }
-        let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
-        thread::spawn(move || {
-            let _ = tx.send(fetch(url));
-            ctx.request_repaint();
+        self.start(ctx, "Checking prices…", move || {
+            Event::Fetched(fetch(url))
         });
-        self.pending = Some(rx);
-        self.status = "Checking prices…";
     }
 
     pub fn controls(&mut self, ui: &mut egui::Ui, monitor: &mut Monitor) {
@@ -186,10 +202,20 @@ impl Lookup {
             && let Ok(result) = rx.try_recv()
         {
             self.pending = None;
-            self.status = monitor
-                .refresh(&self.hardware, &self.path, result, now())
-                .err()
-                .unwrap_or("Checked");
+            match result {
+                Event::Detected(parts) => {
+                    self.hardware = parts;
+                    monitor.load_quotes(&self.hardware, &self.path, now());
+                    self.status = "Cached prices";
+                    self.request(monitor, ui.ctx(), false);
+                }
+                Event::Fetched(response) => {
+                    self.status = monitor
+                        .refresh(&self.hardware, &self.path, response, now())
+                        .err()
+                        .unwrap_or("Checked");
+                }
+            }
         }
         if ui
             .add_enabled(
