@@ -1,5 +1,5 @@
 use crate::usd;
-use ctrl_alt_debt::{App, Estimate, Monitor};
+use ctrl_alt_debt::{Estimate, Monitor};
 use eframe::egui::{self, Color32, FontId, RichText, Stroke, Ui, pos2, vec2};
 
 pub const INK: Color32 = Color32::from_rgb(37, 33, 45);
@@ -66,20 +66,8 @@ pub fn logo(ui: &mut Ui) {
     }
 }
 
-fn total(apps: &[App]) -> Estimate {
-    let mut sum = Estimate::default();
-    for app in apps {
-        let usage = &app.usage;
-        if let Some(value) = usage.value {
-            *sum.value.get_or_insert(0.) += value;
-        }
-        sum.partial |= usage.partial || usage.value.is_none();
-    }
-    sum
-}
-
 pub fn banner(ui: &mut Ui, monitor: &Monitor) {
-    let estimate = total(monitor.apps());
+    let estimate = monitor.running_tab();
     let caption = match monitor.prices() {
         (Some(_), Some(_)) => "CPU + RAM in use. Nobody’s billing you.",
         (Some(_), None) => "CPU only. RAM has no price yet.",
@@ -174,40 +162,5 @@ pub fn value(ui: &mut Ui, estimate: Estimate, scale: Option<f64>) {
     if estimate.partial && estimate.value.is_some() {
         ui.colored_label(WARNING, "*")
             .on_hover_text("Partial estimate · available measurements only");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ctrl_alt_debt::{Origin, Reading};
-    use std::time::Duration;
-
-    #[test]
-    fn running_tab_counts_all_apps_and_distinguishes_missing_prices_from_zero() {
-        let mut monitor = Monitor::new(1);
-        let reading = |pid, name: &str, ram_bytes| Reading {
-            origin: Origin::Mac(format!("/Applications/{name}.app/Contents/MacOS/{name}")),
-            pid,
-            started: Some(1),
-            name: name.into(),
-            cpu_time: None,
-            ram_bytes,
-            ram_approximate: false,
-        };
-        monitor.sample(
-            Duration::ZERO,
-            vec![
-                reading(1, "One", Some(1_000_000_000)),
-                reading(2, "Two", Some(2_000_000_000)),
-                reading(3, "Three", None),
-            ],
-        );
-        assert_eq!(total(monitor.apps()).value, None);
-        monitor.set_prices("", "10");
-        monitor.set_filter("One");
-        let sum = total(monitor.apps());
-        assert_eq!(sum.value, Some(30.));
-        assert!(sum.partial);
     }
 }

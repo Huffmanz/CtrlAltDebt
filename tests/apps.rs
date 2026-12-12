@@ -294,3 +294,31 @@ fn clearing_the_selected_install_keeps_details_below_complete_rows() {
     assert_eq!(monitor.selected().unwrap().name, "A");
     assert_eq!(monitor.visible_apps()[0].name, "B");
 }
+
+#[test]
+fn running_tab_counts_all_apps_and_distinguishes_missing_prices_from_zero() {
+    let mut monitor = Monitor::new(1);
+    let reading = |pid, name: &str, ram_bytes| Reading {
+        origin: Origin::Mac(format!("/Applications/{name}.app/Contents/MacOS/{name}")),
+        pid,
+        started: Some(1),
+        name: name.into(),
+        cpu_time: None,
+        ram_bytes,
+        ram_approximate: false,
+    };
+    monitor.sample(
+        Duration::ZERO,
+        vec![
+            reading(1, "One", Some(1_000_000_000)),
+            reading(2, "Two", Some(2_000_000_000)),
+            reading(3, "Three", None),
+        ],
+    );
+    assert_eq!(monitor.running_tab().value, None);
+    monitor.set_prices("", "10");
+    monitor.set_filter("One");
+    let sum = monitor.running_tab();
+    assert_eq!(sum.value, Some(30.));
+    assert!(sum.partial);
+}

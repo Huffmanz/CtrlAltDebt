@@ -19,6 +19,7 @@ pub struct Estimate {
 #[derive(Default)]
 pub struct Storage {
     pub bytes: Option<u64>,
+    pub scan_incomplete: bool,
     pub estimate: Estimate,
     pub drives: Vec<Contribution>,
 }
@@ -53,7 +54,10 @@ impl Footprint {
         prices: &HashMap<PathBuf, DrivePrice>,
         quotes: &HashMap<PathBuf, crate::prices::Offer>,
     ) -> Storage {
-        let mut storage = Storage::default();
+        let mut storage = Storage {
+            scan_incomplete: self.incomplete,
+            ..Storage::default()
+        };
         storage.estimate.partial = self.incomplete;
         for (drive, &bytes) in &self.drives {
             let value = match prices.get(drive) {
@@ -265,7 +269,7 @@ fn windows_folder(image: &str) -> Option<PathBuf> {
     Some(dir.into())
 }
 
-fn discovery(app: &crate::App) -> Option<PathBuf> {
+fn discovery(app: &crate::App, installs: &HashMap<String, Install>) -> Option<PathBuf> {
     match &app.processes.first()?.process.origin {
         crate::Origin::Mac(_) => {
             let path = Path::new(&app.id);
@@ -284,7 +288,12 @@ fn discovery(app: &crate::App) -> Option<PathBuf> {
                         path,
                         has_window: true,
                         ..
-                    } => windows_folder(path),
+                    } => windows_folder(path).filter(|root| {
+                        let prefix = format!("{}\\", root.to_string_lossy().to_lowercase());
+                        !installs
+                            .keys()
+                            .any(|other| other != &app.id && other.starts_with(&prefix))
+                    }),
                     _ => None,
                 })
         }
@@ -295,17 +304,12 @@ fn discovery(app: &crate::App) -> Option<PathBuf> {
 impl crate::Monitor {
     pub(crate) fn discover_installs(&mut self) {
         for app in &self.apps {
-            let folder = discovery(app).filter(|root| {
-                if app.id.starts_with('/') {
-                    return true;
-                }
-                let prefix = format!("{}\\", root.to_string_lossy().to_lowercase());
-                !self
-                    .apps
-                    .iter()
-                    .any(|other| other.id != app.id && other.id.starts_with(&prefix))
-            });
-            let install = self.installs.entry(app.id.clone()).or_default();
+            // Closing an app doesn't make its files belong to another app.
+            self.installs.entry(app.id.clone()).or_default();
+        }
+        for app in &self.apps {
+            let folder = discovery(app, &self.installs);
+            let install = self.installs.get_mut(&app.id).unwrap();
             if install.discovered != folder {
                 install.discovered = folder;
                 install.dirty = true;

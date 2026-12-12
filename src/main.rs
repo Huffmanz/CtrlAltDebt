@@ -377,6 +377,14 @@ fn calculations(ui: &mut egui::Ui, app: &App, prices: (Option<f64>, Option<f64>)
         });
 }
 
+fn memory(usage: &ctrl_alt_debt::Usage) -> String {
+    let prefix = if usage.ram_approximate { "≈" } else { "" };
+    usage.ram_bytes.map_or_else(
+        || "—".into(),
+        |b| format!("{prefix}{:.1} MB", b as f64 / 1e6),
+    )
+}
+
 fn processes(ui: &mut egui::Ui, app: &App) {
     let count = app.processes.len();
     ui.collapsing(
@@ -393,22 +401,12 @@ fn processes(ui: &mut egui::Ui, app: &App) {
                         .on_hover_text(&row.process.name);
                 });
                 let usage = &row.usage;
-                let ram = usage.ram_bytes.map_or_else(
-                    || "—".into(),
-                    |bytes| {
-                        format!(
-                            "{}{:.1} MB",
-                            if usage.ram_approximate { "≈" } else { "" },
-                            bytes as f64 / 1e6
-                        )
-                    },
-                );
                 ui.horizontal_wrapped(|ui| {
                     ui.small(format!(
                         "CPU {} ({})   RAM {} ({})",
                         percent(usage.cpu_share),
                         usd(usage.cpu_usd),
-                        ram,
+                        memory(usage),
                         usd(usage.ram_usd)
                     ));
                     amount(ui, usage.estimate());
@@ -612,24 +610,31 @@ impl Desktop {
                             )
                         });
                         line.col(|ui| {
-                            if let Some(bytes) = app.storage.bytes && app.storage.estimate.value.is_none() {
-                                ui.weak(format!("{:.2} GB{}",bytes as f64 / 1e9,if app.storage.estimate.partial {"*"} else {""}))
+                            if let Some(bytes) = app.storage.bytes
+                                && app.storage.estimate.value.is_none()
+                            {
+                                let suffix = if app.storage.scan_incomplete { "*" } else { "" };
+                                let size = if bytes < 10_000_000 {
+                                    format!("{:.2} MB", bytes as f64 / 1e6)
+                                } else {
+                                    format!("{:.2} GB", bytes as f64 / 1e9)
+                                };
+                                ui.weak(format!("{size}{suffix}"))
                                     .on_hover_text("Storage price unavailable. Select the app to see drive prices.");
                             } else {
-                                theme::value(ui,app.storage.estimate,scale.filter(|_| ranking == Ranking::Storage));
+                                theme::value(
+                                    ui,
+                                    app.storage.estimate,
+                                    scale.filter(|_| ranking == Ranking::Storage),
+                                );
                             }
                         });
                     } else {
                         line.col(|ui| amount(ui, usage.estimate()));
                     }
-                    let prefix = if usage.ram_approximate { "≈" } else { "" };
-                    let ram = usage.ram_bytes.map_or_else(
-                        || "—".into(),
-                        |b| format!("{prefix}{:.1} MB", b as f64 / 1e6),
-                    );
                     for (reading, cost) in [
                         (percent(usage.cpu_share), usage.cpu_usd),
-                        (ram, usage.ram_usd),
+                        (memory(usage), usage.ram_usd),
                     ] {
                         if compact {
                             line.col(|ui| {

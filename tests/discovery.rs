@@ -103,6 +103,9 @@ fn another_window_owner_in_the_same_tree_invalidates_the_cached_install() {
     );
     assert!(monitor.apps().iter().all(|a| a.storage.bytes.is_none()));
     assert_eq!(monitor.take_install_scans(), vec![(id, vec![])]);
+    monitor.sample(Duration::from_secs(2), vec![studio()]);
+    assert!(monitor.take_install_scans().is_empty());
+    assert!(monitor.apps()[0].storage.bytes.is_none());
 }
 
 #[test]
@@ -202,4 +205,27 @@ fn windows_manual_folder_adds_another_drive_and_unrecognized_apps_stay_assignabl
         monitor.take_install_scans(),
         vec![(id, vec![PathBuf::from(r"D:\OtherData")])]
     );
+}
+
+#[test]
+fn unpriced_bytes_are_only_incomplete_when_the_scan_missed_files() {
+    let mut monitor = Monitor::new(1);
+    monitor.sample(
+        Duration::ZERO,
+        vec![mac(1, "/Applications/Writer.app/Contents/MacOS/Writer")],
+    );
+    let (id, _) = monitor.take_install_scans().pop().unwrap();
+    for incomplete in [false, true] {
+        monitor.set_footprint(
+            &id,
+            ctrl_alt_debt::Footprint {
+                drives: [("SSD".into(), 123)].into(),
+                incomplete,
+            },
+        );
+        let storage = &monitor.apps()[0].storage;
+        assert_eq!(storage.bytes, Some(123));
+        assert_eq!(storage.scan_incomplete, incomplete);
+        assert!(storage.estimate.value.is_none());
+    }
 }

@@ -445,6 +445,18 @@ impl Monitor {
         });
     }
 
+    pub fn running_tab(&self) -> Estimate {
+        let mut sum = Estimate::default();
+        for app in &self.apps {
+            let usage = &app.usage;
+            if let Some(value) = usage.value {
+                *sum.value.get_or_insert(0.) += value;
+            }
+            sum.partial |= usage.partial || usage.value.is_none();
+        }
+        sum
+    }
+
     pub fn apps(&self) -> &[App] {
         &self.apps
     }
