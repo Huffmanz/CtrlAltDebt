@@ -4,7 +4,7 @@ use std::time::Duration;
 fn process(pid: u32, cpu_ms: u64, mb: u64) -> Reading {
     Reading {
         pid,
-        started: 1,
+        started: Some(1),
         name: format!("Process {pid}"),
         cpu_time: Some(Duration::from_millis(cpu_ms)),
         ram_bytes: Some(mb * 1_000_000),
@@ -67,7 +67,7 @@ fn window_fills_then_drops_the_oldest_second_and_resets_on_pid_reuse() {
     monitor.sample(
         Duration::from_secs(7),
         vec![Reading {
-            started: 2,
+            started: Some(2),
             ..process(7, 2000, 0)
         }],
     );
@@ -138,4 +138,15 @@ fn loss_of_access_does_not_leave_a_stale_complete_estimate() {
     let row = &monitor.rows()[0];
     assert_eq!(row.value, Some(25.0));
     assert!(row.partial);
+}
+
+#[test]
+fn delayed_samples_contribute_only_their_time_inside_the_window() {
+    let mut monitor = Monitor::new(1);
+    monitor.sample(Duration::ZERO, vec![process(1, 0, 0)]);
+    monitor.sample(Duration::from_secs(4), vec![process(1, 4000, 0)]);
+    monitor.sample(Duration::from_secs(5), vec![process(1, 4000, 0)]);
+    assert_eq!(monitor.rows()[0].cpu_share, Some(0.8));
+    monitor.sample(Duration::from_secs(6), vec![process(1, 4000, 0)]);
+    assert_eq!(monitor.rows()[0].cpu_share, Some(0.6));
 }

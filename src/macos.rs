@@ -36,9 +36,7 @@ impl Collector {
                 Reading {
                     pid,
                     name: process.name().to_string_lossy().into_owned(),
-                    started: usage
-                        .as_ref()
-                        .map_or(process.start_time(), |u| u.ri_proc_start_abstime),
+                    started: usage.as_ref().map(|u| u.ri_proc_start_abstime),
                     cpu_time: usage.as_ref().map(|u| {
                         Duration::from_secs_f64(
                             (u.ri_user_time + u.ri_system_time) as f64 * self.seconds_per_tick,

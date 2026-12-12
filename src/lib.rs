@@ -3,14 +3,47 @@ use std::time::Duration;
 
 pub struct Reading {
     pub pid: u32,
-    pub started: u64,
+    pub started: Option<u64>,
     pub name: String,
     pub cpu_time: Option<Duration>,
     pub ram_bytes: Option<u64>,
 }
 
+const WINDOW: Duration = Duration::from_secs(5);
+
+struct Interval {
+    start: Duration,
+    end: Duration,
+    share: f64,
+}
+
+#[derive(Default)]
+struct CpuWindow(VecDeque<Interval>);
+
+impl CpuWindow {
+    fn push(&mut self, now: Duration, elapsed: Duration, share: f64) -> f64 {
+        self.0.push_back(Interval {
+            start: now - elapsed,
+            end: now,
+            share,
+        });
+        let cutoff = now.saturating_sub(WINDOW);
+        self.0.retain(|sample| sample.end > cutoff);
+
+        // A delayed poll may straddle the cutoff. Count only its overlap.
+        let mut used = 0.0;
+        let mut total = 0.0;
+        for sample in &self.0 {
+            let seconds = (sample.end - sample.start.max(cutoff)).as_secs_f64();
+            used += sample.share * seconds;
+            total += seconds;
+        }
+        used / total
+    }
+}
+
 pub struct Row {
-    history: VecDeque<(Duration, f64)>,
+    history: CpuWindow,
     pub process: Reading,
     pub cpu_share: Option<f64>,
     pub cpu_usd: Option<f64>,
@@ -67,32 +100,22 @@ impl Monitor {
         let mut previous: HashMap<_, _> = self
             .rows
             .drain(..)
-            .map(|row| ((row.process.pid, row.process.started), row))
+            .filter_map(|row| Some(((row.process.pid, row.process.started?), row)))
             .collect();
         self.rows = readings
             .into_iter()
             .map(|process| {
-                let old = previous.remove(&(process.pid, process.started));
-                let share = old.as_ref().and_then(|old| {
-                    let interval = elapsed.filter(|dt| !dt.is_zero() && dt.as_secs() < 5)?;
+                let old = process
+                    .started
+                    .and_then(|started| previous.remove(&(process.pid, started)));
+                let mut history = CpuWindow::default();
+                let cpu_share = old.and_then(|old| {
+                    let interval = elapsed.filter(|dt| !dt.is_zero() && *dt <= WINDOW)?;
                     let used = process.cpu_time?.checked_sub(old.process.cpu_time?)?;
-                    Some(
-                        (used.as_secs_f64() / interval.as_secs_f64() / self.logical_cpus as f64)
-                            .min(1.0),
-                    )
-                });
-                let mut history = old.map(|row| row.history).unwrap_or_default();
-                if let Some(share) = share {
-                    history.retain(|(time, _)| now.saturating_sub(*time).as_secs() < 5);
-                    history.push_back((now, share));
-                    if history.len() > 5 {
-                        history.pop_front();
-                    }
-                } else {
-                    history.clear();
-                }
-                let cpu_share = (!history.is_empty()).then(|| {
-                    history.iter().map(|(_, share)| share).sum::<f64>() / history.len() as f64
+                    let share =
+                        used.as_secs_f64() / interval.as_secs_f64() / self.logical_cpus as f64;
+                    history = old.history;
+                    Some(history.push(now, interval, share.min(1.0)))
                 });
                 Row {
                     history,
