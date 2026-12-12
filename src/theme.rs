@@ -2,39 +2,94 @@ use crate::{badges::Badge, usd};
 use ctrl_alt_debt::{Estimate, Monitor};
 use eframe::egui::{self, Color32, FontId, RichText, Stroke, Ui, pos2, vec2};
 
-pub const INK: Color32 = Color32::from_rgb(37, 33, 45);
-pub const PAPER: Color32 = Color32::from_rgb(255, 254, 249);
-pub const LILAC: Color32 = Color32::from_rgb(230, 220, 255);
-pub const GREEN: Color32 = Color32::from_rgb(18, 101, 65);
-pub const WARNING: Color32 = Color32::from_rgb(154, 58, 20);
-pub const PEACH: Color32 = Color32::from_rgb(255, 149, 109);
-pub const MINT: Color32 = Color32::from_rgb(171, 235, 188);
-pub const SKY: Color32 = Color32::from_rgb(222, 238, 255);
-pub const BLUE: Color32 = Color32::from_rgb(172, 214, 255);
+/// Every color the interface paints with, for one appearance.
+pub struct Palette {
+    /// Text and icons.
+    pub ink: Color32,
+    /// Card borders and their hard shadows.
+    pub outline: Color32,
+    pub panel: Color32,
+    pub paper: Color32,
+    pub lilac: Color32,
+    pub sky: Color32,
+    pub blue: Color32,
+    pub mint: Color32,
+    pub peach: Color32,
+    pub pink: Color32,
+    pub green: Color32,
+    pub warning: Color32,
+    pub weak: Color32,
+    /// Lines between table rows.
+    pub rule: Color32,
+    /// Every other process row.
+    pub stripe: Color32,
+    pub selection: Color32,
+    pub hover: Color32,
+    pub banner: Color32,
+    pub surge: Color32,
+    pub regular: Color32,
+    pub spender: Color32,
+}
 
-pub fn install(ctx: &egui::Context) {
-    egui_extras::install_image_loaders(ctx);
-    let mut v = egui::Visuals::light();
-    v.panel_fill = Color32::from_rgb(255, 249, 237);
-    v.window_fill = PAPER;
-    v.extreme_bg_color = PAPER;
-    v.weak_text_color = Some(Color32::from_rgb(94, 83, 89));
-    v.selection.bg_fill = Color32::from_rgb(255, 221, 146);
-    v.selection.stroke = Stroke::new(1., INK);
-    v.widgets.noninteractive.fg_stroke.color = INK;
-    v.widgets.inactive.weak_bg_fill = PAPER;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.5, INK);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(255, 234, 166);
-    v.widgets.active.weak_bg_fill = PEACH;
-    for widget in [
-        &mut v.widgets.inactive,
-        &mut v.widgets.hovered,
-        &mut v.widgets.active,
-    ] {
-        widget.fg_stroke.color = INK;
-        widget.corner_radius = 7.into();
+pub const LIGHT: Palette = Palette {
+    ink: Color32::from_rgb(37, 33, 45),
+    outline: Color32::from_rgb(37, 33, 45),
+    panel: Color32::from_rgb(255, 249, 237),
+    paper: Color32::from_rgb(255, 254, 249),
+    lilac: Color32::from_rgb(230, 220, 255),
+    sky: Color32::from_rgb(222, 238, 255),
+    blue: Color32::from_rgb(172, 214, 255),
+    mint: Color32::from_rgb(171, 235, 188),
+    peach: Color32::from_rgb(255, 149, 109),
+    pink: Color32::from_rgb(255, 184, 207),
+    green: Color32::from_rgb(18, 101, 65),
+    warning: Color32::from_rgb(154, 58, 20),
+    weak: Color32::from_rgb(94, 83, 89),
+    rule: Color32::from_rgb(222, 215, 204),
+    stripe: Color32::from_rgb(248, 244, 234),
+    selection: Color32::from_rgb(255, 221, 146),
+    hover: Color32::from_rgb(255, 234, 166),
+    banner: Color32::from_rgb(255, 219, 86),
+    surge: Color32::from_rgb(255, 214, 102),
+    regular: Color32::from_rgb(208, 192, 255),
+    spender: Color32::from_rgb(255, 173, 140),
+};
+
+/// Deep versions of the light fills, so light text stays readable on them.
+pub const DARK: Palette = Palette {
+    ink: Color32::from_rgb(240, 235, 247),
+    outline: Color32::from_rgb(196, 186, 222),
+    panel: Color32::from_rgb(22, 20, 28),
+    paper: Color32::from_rgb(33, 30, 42),
+    lilac: Color32::from_rgb(56, 46, 92),
+    sky: Color32::from_rgb(30, 48, 72),
+    blue: Color32::from_rgb(44, 86, 140),
+    mint: Color32::from_rgb(36, 106, 70),
+    peach: Color32::from_rgb(178, 82, 52),
+    pink: Color32::from_rgb(150, 62, 100),
+    green: Color32::from_rgb(120, 220, 160),
+    warning: Color32::from_rgb(255, 150, 110),
+    weak: Color32::from_rgb(165, 156, 180),
+    rule: Color32::from_rgb(55, 51, 66),
+    stripe: Color32::from_rgb(40, 37, 51),
+    selection: Color32::from_rgb(98, 80, 28),
+    hover: Color32::from_rgb(74, 64, 36),
+    banner: Color32::from_rgb(240, 200, 78),
+    surge: Color32::from_rgb(140, 108, 20),
+    regular: Color32::from_rgb(92, 74, 160),
+    spender: Color32::from_rgb(176, 84, 58),
+};
+
+pub fn palette(ctx: &egui::Context) -> &'static Palette {
+    if ctx.style().visuals.dark_mode {
+        &DARK
+    } else {
+        &LIGHT
     }
-    ctx.set_visuals(v);
+}
+
+pub fn install(ctx: &egui::Context, dark: bool) {
+    egui_extras::install_image_loaders(ctx);
     ctx.style_mut(|s| {
         s.spacing.button_padding = vec2(10., 5.);
         s.spacing.interact_size.y = 27.;
@@ -43,27 +98,58 @@ pub fn install(ctx: &egui::Context) {
         s.text_styles
             .insert(egui::TextStyle::Button, FontId::proportional(14.));
     });
+    set_dark(ctx, dark);
 }
 
-pub fn raised(fill: Color32, radius: u8) -> egui::Frame {
+pub fn set_dark(ctx: &egui::Context, dark: bool) {
+    let p = if dark { &DARK } else { &LIGHT };
+    let mut v = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    v.panel_fill = p.panel;
+    v.window_fill = p.paper;
+    v.extreme_bg_color = p.paper;
+    v.weak_text_color = Some(p.weak);
+    v.selection.bg_fill = p.selection;
+    v.selection.stroke = Stroke::new(1., p.ink);
+    v.widgets.noninteractive.fg_stroke.color = p.ink;
+    v.widgets.inactive.weak_bg_fill = p.paper;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.5, p.outline);
+    v.widgets.hovered.weak_bg_fill = p.hover;
+    v.widgets.active.weak_bg_fill = p.peach;
+    for widget in [
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+    ] {
+        widget.fg_stroke.color = p.ink;
+        widget.corner_radius = 7.into();
+    }
+    ctx.set_visuals(v);
+}
+
+pub fn raised(p: &Palette, fill: Color32, radius: u8) -> egui::Frame {
     egui::Frame::new()
         .fill(fill)
-        .stroke((2., INK))
+        .stroke((2., p.outline))
         .corner_radius(radius)
         .shadow(egui::epaint::Shadow {
             offset: [1, 3],
             blur: 0,
             spread: 0,
-            color: INK,
+            color: p.outline,
         })
 }
 
 pub fn logo(ui: &mut Ui) {
+    let p = palette(ui.ctx());
     for word in ["Ctrl", "Alt", "Debt"] {
-        raised(if word == "Debt" { PEACH } else { PAPER }, 8)
+        raised(p, if word == "Debt" { p.peach } else { p.paper }, 8)
             .inner_margin(egui::Margin::symmetric(10, 4))
             .show(ui, |ui| {
-                ui.label(RichText::new(word).size(19.).strong().color(INK));
+                ui.label(RichText::new(word).size(19.).strong().color(p.ink));
             });
     }
 }
@@ -96,7 +182,10 @@ pub fn banner(ui: &mut Ui, monitor: &Monitor, flair: &Flair) {
             1.,
         ),
     };
-    raised(Color32::from_rgb(255, 219, 86), 15)
+    let p = palette(ui.ctx());
+    // The yellow card keeps its light-mode ink so it reads the same in both modes.
+    let (ink, warning, green) = (LIGHT.ink, LIGHT.warning, LIGHT.green);
+    raised(p, p.banner, 15)
         .inner_margin(egui::Margin::symmetric(20, 10))
         .show(ui, |ui| {
             let (rect, _) =
@@ -107,17 +196,17 @@ pub fn banner(ui: &mut Ui, monitor: &Monitor, flair: &Flair) {
                     egui::Align2::LEFT_TOP,
                     text,
                     FontId::proportional(size),
-                    INK,
+                    ink,
                 )
             };
             paint(0., 17., "Your apps’ running tab");
             let price = match estimate.value {
-                Some(value) => odometer(ui, rect.min + vec2(0., 20.), value),
+                Some(value) => odometer(ui, rect.min + vec2(0., 20.), value, ink),
                 None => paint(20., 45., &usd(None)),
             };
             let mut right = price.right_center() + vec2(14., 0.);
             if let Some((delta, alpha)) = change(ui, estimate.value) {
-                let color = if delta > 0. { WARNING } else { GREEN };
+                let color = if delta > 0. { warning } else { green };
                 let sign = if delta > 0. { "+" } else { "−" };
                 let shown = ui.painter().text(
                     right - vec2(0., 6. * (1. - alpha)),
@@ -134,7 +223,7 @@ pub fn banner(ui: &mut Ui, monitor: &Monitor, flair: &Flair) {
                     egui::Align2::LEFT_CENTER,
                     "Partial",
                     FontId::proportional(16.),
-                    WARNING,
+                    warning,
                 );
             }
             ui.painter().text(
@@ -142,7 +231,7 @@ pub fn banner(ui: &mut Ui, monitor: &Monitor, flair: &Flair) {
                 egui::Align2::LEFT_TOP,
                 caption,
                 FontId::proportional(14.),
-                INK.gamma_multiply(caption_alpha),
+                ink.gamma_multiply(caption_alpha),
             );
             let wallet = match flair.mood {
                 Mood::Relaxed => egui::include_image!("wallet-calm.svg"),
@@ -237,7 +326,7 @@ fn change(ui: &Ui, value: Option<f64>) -> Option<(f64, f32)> {
 }
 
 /// Paints a dollar amount whose digits roll toward the latest value.
-fn odometer(ui: &Ui, origin: egui::Pos2, value: f64) -> egui::Rect {
+fn odometer(ui: &Ui, origin: egui::Pos2, value: f64, ink: Color32) -> egui::Rect {
     let font = FontId::proportional(45.);
     // Whole cents are exact in f32, so settled digits sit squarely in place.
     let cents = f64::from(ui.ctx().animate_value_with_time(
@@ -251,7 +340,7 @@ fn odometer(ui: &Ui, origin: egui::Pos2, value: f64) -> egui::Rect {
         .iter()
         .map(|d| {
             painter
-                .layout_no_wrap(d.to_string(), font.clone(), INK)
+                .layout_no_wrap(d.to_string(), font.clone(), ink)
                 .size()
         })
         .fold(vec2(0., 0.), |a, b| a.max(b));
@@ -260,8 +349,8 @@ fn odometer(ui: &Ui, origin: egui::Pos2, value: f64) -> egui::Rect {
     let mut place = places;
     for ch in text.chars() {
         if !ch.is_ascii_digit() {
-            let glyph = painter.layout_no_wrap(ch.to_string(), font.clone(), INK);
-            painter.galley(egui::pos2(x, origin.y), glyph.clone(), INK);
+            let glyph = painter.layout_no_wrap(ch.to_string(), font.clone(), ink);
+            painter.galley(egui::pos2(x, origin.y), glyph.clone(), ink);
             x += glyph.size().x;
             continue;
         }
@@ -282,9 +371,9 @@ fn odometer(ui: &Ui, origin: egui::Pos2, value: f64) -> egui::Rect {
             if offset.abs() >= 1. {
                 continue;
             }
-            let glyph = clip.layout_no_wrap(format!("{d}"), font.clone(), INK);
+            let glyph = clip.layout_no_wrap(format!("{d}"), font.clone(), ink);
             let left = x + (digit.x - glyph.size().x) / 2.;
-            clip.galley(egui::pos2(left, origin.y + offset * digit.y), glyph, INK);
+            clip.galley(egui::pos2(left, origin.y + offset * digit.y), glyph, ink);
         }
         x += digit.x;
     }
@@ -314,6 +403,7 @@ pub fn sparkline(ui: &mut Ui, points: &[(f32, f64)], size: egui::Vec2) {
             )
         })
         .collect();
+    let p = palette(ui.ctx());
     let painter = ui.painter();
     // Filled one strip at a time because the outline is not convex.
     for pair in line.windows(2) {
@@ -324,12 +414,17 @@ pub fn sparkline(ui: &mut Ui, points: &[(f32, f64)], size: egui::Vec2) {
                 pos2(pair[1].x, rect.bottom()),
                 pos2(pair[0].x, rect.bottom()),
             ],
-            PEACH.gamma_multiply(0.25),
+            p.peach.gamma_multiply(0.25),
             Stroke::NONE,
         ));
     }
-    painter.add(egui::Shape::line(line.clone(), Stroke::new(1.6, INK)));
-    painter.circle(line[line.len() - 1], 3., PEACH, Stroke::new(1.2, INK));
+    painter.add(egui::Shape::line(line.clone(), Stroke::new(1.6, p.ink)));
+    painter.circle(
+        line[line.len() - 1],
+        3.,
+        p.peach,
+        Stroke::new(1.2, p.outline),
+    );
     response.on_hover_text(format!(
         "Last {:.0} s · low {} · high {}",
         points[0].0.ceil(),
@@ -339,12 +434,13 @@ pub fn sparkline(ui: &mut Ui, points: &[(f32, f64)], size: egui::Vec2) {
 }
 
 pub fn badge(ui: &mut Ui, badge: Badge) {
+    let p = palette(ui.ctx());
     let color = match badge {
-        Badge::BigSpender => Color32::from_rgb(255, 173, 140),
-        Badge::Surge => Color32::from_rgb(255, 214, 102),
-        Badge::Hoarder => BLUE,
-        Badge::Regular => Color32::from_rgb(208, 192, 255),
-        Badge::Freeloader => MINT,
+        Badge::BigSpender => p.spender,
+        Badge::Surge => p.surge,
+        Badge::Hoarder => p.blue,
+        Badge::Regular => p.regular,
+        Badge::Freeloader => p.mint,
     };
     ui.label(
         RichText::new(format!(" {} ", badge.label()))
@@ -358,19 +454,23 @@ pub fn badge(ui: &mut Ui, badge: Badge) {
 pub fn sort_arrow(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(9., 9.), egui::Sense::hover());
     let points = vec![rect.left_top(), rect.right_top(), rect.center_bottom()];
-    ui.painter()
-        .add(egui::Shape::convex_polygon(points, INK, Stroke::NONE));
+    ui.painter().add(egui::Shape::convex_polygon(
+        points,
+        palette(ui.ctx()).ink,
+        Stroke::NONE,
+    ));
 }
 
 pub fn initial(ui: &mut Ui, name: &str) {
-    let palette = [BLUE, MINT, LILAC, PEACH, Color32::from_rgb(255, 184, 207)];
+    let p = palette(ui.ctx());
+    let fills = [p.blue, p.mint, p.lilac, p.peach, p.pink];
     let initial = name.chars().next().unwrap_or('?');
     let (rect, _) = ui.allocate_exact_size(vec2(25., 25.), egui::Sense::hover());
     ui.painter().rect(
         rect,
         7.,
-        palette[initial as usize % palette.len()],
-        (1.3, INK),
+        fills[initial as usize % fills.len()],
+        (1.3, p.outline),
         egui::StrokeKind::Inside,
     );
     ui.painter().text(
@@ -378,7 +478,7 @@ pub fn initial(ui: &mut Ui, name: &str) {
         egui::Align2::CENTER_CENTER,
         initial.to_uppercase().to_string(),
         FontId::proportional(15.),
-        INK,
+        p.ink,
     );
 }
 
@@ -392,18 +492,21 @@ pub fn value(ui: &mut Ui, estimate: Estimate, scale: Option<(f64, egui::Id)>) {
             0.
         };
         let width = ui.ctx().animate_value_with_time(id, target, 0.35);
-        ui.painter()
-            .rect_filled(egui::Rect::from_min_size(start, vec2(width, 24.)), 5., MINT);
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(start, vec2(width, 24.)),
+            5.,
+            palette(ui.ctx()).mint,
+        );
     }
     ui.add_space(4.);
     ui.label(
         RichText::new(usd(estimate.value))
             .monospace()
             .strong()
-            .color(INK),
+            .color(palette(ui.ctx()).ink),
     );
     if estimate.partial && estimate.value.is_some() {
-        ui.colored_label(WARNING, "*")
+        ui.colored_label(palette(ui.ctx()).warning, "*")
             .on_hover_text("Partial estimate · available measurements only");
     }
 }

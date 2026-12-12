@@ -11,7 +11,6 @@ mod badges;
 mod catalog;
 mod history;
 mod theme;
-use theme::{GREEN, INK, MINT, WARNING};
 
 use ctrl_alt_debt::{App, Footprint, Monitor, Ranking, Reading, Row};
 use eframe::egui::{self, RichText};
@@ -35,7 +34,7 @@ fn main() -> eframe::Result {
         "Ctrl Alt Debt",
         options,
         Box::new(|cc| {
-            theme::install(&cc.egui_ctx);
+            theme::install(&cc.egui_ctx, saved_dark());
             Ok(Box::new(Desktop::new(cc.egui_ctx.clone())?))
         }),
     )
@@ -99,6 +98,28 @@ impl Desktop {
     }
 }
 
+fn appearance_path() -> Option<PathBuf> {
+    catalog::data_dir().map(|dir| dir.join("appearance"))
+}
+
+/// Light unless dark mode was chosen last time.
+fn saved_dark() -> bool {
+    appearance_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .is_some_and(|saved| saved.trim() == "dark")
+}
+
+fn save_dark(dark: bool) {
+    let Some(path) = appearance_path() else {
+        return;
+    };
+    // Losing the preference only means starting in light mode next time.
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, if dark { "dark" } else { "light" });
+}
+
 fn usd(value: Option<f64>) -> String {
     value.map_or_else(|| "—".into(), |v| format!("${v:.2}"))
 }
@@ -155,6 +176,19 @@ impl eframe::App for Desktop {
                         .clicked()
                     {
                         self.show_prices = !self.show_prices;
+                    }
+                    let dark = ui.visuals().dark_mode;
+                    if ui
+                        .button(if dark { "☀ Light" } else { "🌙 Dark" })
+                        .on_hover_text(if dark {
+                            "Switch to light mode"
+                        } else {
+                            "Switch to dark mode"
+                        })
+                        .clicked()
+                    {
+                        theme::set_dark(ctx, !dark);
+                        save_dark(!dark);
                     }
                 });
             });
@@ -293,6 +327,7 @@ impl Desktop {
 impl Desktop {
     /// Drop the price sheet under the Hardware prices button.
     fn prices(&mut self, ctx: &egui::Context) {
+        let colors = theme::palette(ctx);
         let mut close = false;
         egui::Window::new("Hardware prices")
             .title_bar(false)
@@ -300,7 +335,7 @@ impl Desktop {
             .collapsible(false)
             .fixed_size([460., 0.])
             .anchor(egui::Align2::RIGHT_TOP, [-18., 58.])
-            .frame(theme::raised(theme::PAPER, 15).inner_margin(16))
+            .frame(theme::raised(colors, colors.paper, 15).inner_margin(16))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Hardware prices").size(19.).strong());
@@ -314,14 +349,14 @@ impl Desktop {
                 let effective = self.monitor.prices();
                 let [cpu, ram] = self.monitor.quotes();
                 egui::Frame::new()
-                    .fill(theme::LILAC)
+                    .fill(colors.lilac)
                     .corner_radius(10)
                     .inner_margin(12)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         for (index, (name, color, unit, input, quote, price)) in [
-                            ("CPU", theme::PEACH, "", &mut self.cpu, cpu, effective.0),
-                            ("RAM", MINT, "/ GB", &mut self.ram, ram, effective.1),
+                            ("CPU", colors.peach, "", &mut self.cpu, cpu, effective.0),
+                            ("RAM", colors.mint, "/ GB", &mut self.ram, ram, effective.1),
                         ]
                         .into_iter()
                         .enumerate()
@@ -354,12 +389,12 @@ impl Desktop {
                             let manual = !input.trim().is_empty();
                             if manual && ctrl_alt_debt::prices::manual_price(input).is_none() {
                                 ui.colored_label(
-                                    WARNING,
+                                    colors.warning,
                                     "Invalid override · enter a dollar amount",
                                 );
                             } else if manual {
                                 ui.colored_label(
-                                    GREEN,
+                                    colors.green,
                                     "Manual override · clear it to use the quote",
                                 );
                             }
@@ -402,6 +437,7 @@ impl Desktop {
     }
 
     fn rankings(&mut self, ui: &mut egui::Ui, has_storage: bool) {
+        let colors = theme::palette(ui.ctx());
         if !self.system {
             theme::banner(ui, &self.monitor, &self.flair(ui.ctx()));
             ui.add_space(15.);
@@ -443,8 +479,8 @@ impl Desktop {
         });
         ui.add_space(7.);
         egui::Frame::new()
-            .stroke((2., INK))
-            .fill(theme::PAPER)
+            .stroke((2., colors.outline))
+            .fill(colors.paper)
             .corner_radius(12)
             .inner_margin(8)
             .show(ui, |ui| {
@@ -464,6 +500,7 @@ fn calculations(
     prices: (Option<f64>, Option<f64>),
     trend: &[(f32, f64)],
 ) {
+    let colors = theme::palette(ui.ctx());
     let usage = &app.usage;
     let price = |value: Option<f64>| {
         value.map_or_else(
@@ -489,7 +526,7 @@ fn calculations(
         "Physical footprint"
     };
     egui::Frame::new()
-        .fill(theme::LILAC)
+        .fill(colors.lilac)
         .corner_radius(10)
         .inner_margin(12)
         .show(ui, |ui| {
@@ -502,7 +539,7 @@ fn calculations(
                     _ => "Live value",
                 });
                 if usage.partial && usage.value.is_some() {
-                    ui.colored_label(WARNING, "Partial");
+                    ui.colored_label(colors.warning, "Partial");
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     theme::sparkline(ui, trend, egui::vec2(120., 32.));
@@ -516,21 +553,21 @@ fn calculations(
                     egui::vec2(ui.available_width(), 8.),
                     egui::Sense::hover(),
                 );
-                ui.painter().rect_filled(bar, 4., theme::MINT);
+                ui.painter().rect_filled(bar, 4., colors.mint);
                 let mut part = bar;
                 part.set_width(bar.width() * (cpu / total) as f32);
-                ui.painter().rect_filled(part, 4., theme::PEACH);
+                ui.painter().rect_filled(part, 4., colors.peach);
             }
             for (name, color, calculation, value) in [
                 (
                     "CPU",
-                    theme::PEACH,
+                    colors.peach,
                     format!("{} × {}", percent(usage.cpu_share), price(prices.0)),
                     usage.cpu_usd,
                 ),
                 (
                     "RAM",
-                    theme::MINT,
+                    colors.mint,
                     format!("{gb} GB × {}/GB", price(prices.1)),
                     usage.ram_usd,
                 ),
@@ -564,6 +601,7 @@ fn gigabytes(bytes: u64) -> String {
 }
 
 fn processes(ui: &mut egui::Ui, app: &App) {
+    let colors = theme::palette(ui.ctx());
     let count = app.processes.len();
     egui::CollapsingHeader::new(
         RichText::new(if count == 1 {
@@ -578,9 +616,9 @@ fn processes(ui: &mut egui::Ui, app: &App) {
             let usage = &row.usage;
             egui::Frame::new()
                 .fill(if index % 2 == 0 {
-                    theme::PAPER
+                    colors.paper
                 } else {
-                    egui::Color32::from_rgb(248, 244, 234)
+                    colors.stripe
                 })
                 .corner_radius(6)
                 .inner_margin(egui::Margin::symmetric(8, 5))
@@ -668,6 +706,7 @@ impl Desktop {
     }
 
     fn table(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::palette(ui.ctx());
         // Let clicks on text reach the same row response as clicks on empty space.
         ui.style_mut().interaction.selectable_labels = false;
         let mut rows = Vec::new();
@@ -701,7 +740,7 @@ impl Desktop {
         let painter = ui.painter().with_clip_rect(ui.available_rect_before_wrap());
         let header =
             egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 34.));
-        ui.painter().rect_filled(header, 6., theme::LILAC);
+        ui.painter().rect_filled(header, 6., colors.lilac);
         let mut clicked = None;
         let title = if self.system { "Process" } else { "App" };
         let mut ranking = self.monitor.ranking();
@@ -748,7 +787,7 @@ impl Desktop {
                         ui.strong("PID");
                     });
                     header.col(|ui| {
-                        ui.colored_label(GREEN, self.monitor.heading());
+                        ui.colored_label(colors.green, self.monitor.heading());
                     });
                 } else {
                     for (mode, label) in [
@@ -904,7 +943,7 @@ impl Desktop {
                                 egui::pos2(header.left(), rect.bottom()),
                                 egui::pos2(header.right(), rect.bottom()),
                             ],
-                            (0.7, egui::Color32::from_rgb(222, 215, 204)),
+                            (0.7, colors.rule),
                         );
                     }
                     if let Item::App(index, _, open) = rows[line.index()]
@@ -969,11 +1008,12 @@ struct Install {
 
 impl Desktop {
     fn inspector(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::palette(ui.ctx());
         egui::Frame::new()
             .inner_margin(14)
             .corner_radius(15)
-            .stroke((2., INK))
-            .fill(theme::PAPER)
+            .stroke((2., colors.outline))
+            .fill(colors.paper)
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 let app = self.monitor.selected().unwrap();
@@ -1001,6 +1041,7 @@ impl Desktop {
     }
 
     fn details(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::palette(ui.ctx());
         let Some(app) = self.monitor.selected() else {
             return;
         };
@@ -1019,7 +1060,7 @@ impl Desktop {
                 );
                 ui.add_space(10.);
                 egui::Frame::new()
-                    .fill(theme::SKY)
+                    .fill(colors.sky)
                     .corner_radius(10)
                     .inner_margin(12)
                     .show(ui, |ui| {
@@ -1032,7 +1073,7 @@ impl Desktop {
                             );
                             ui.label("Storage value");
                             if app.storage.estimate.partial && app.storage.estimate.value.is_some() {
-                                ui.colored_label(WARNING, "Partial");
+                                ui.colored_label(colors.warning, "Partial");
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if let Some(bytes) = app.storage.bytes {
@@ -1062,7 +1103,7 @@ impl Desktop {
                                 .map(|v| v / (part.bytes as f64 / 1e9));
                             ui.push_id(&part.drive, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new(" Disk ").background_color(theme::BLUE).strong())
+                                    ui.label(RichText::new(" Disk ").background_color(colors.blue).strong())
                                         .on_hover_text(part.drive.display().to_string());
                                     let volume = if app.storage.drives.len() > 1 {
                                         format!("{} · ", part.drive.display())
@@ -1089,7 +1130,7 @@ impl Desktop {
                                 } else if let Some(label) = self.monitor.drive_label(&part.drive) {
                                     ui.add(egui::Label::new(RichText::new(label).small().weak()));
                                 } else {
-                                    ui.colored_label(WARNING, "Drive price unavailable");
+                                    ui.colored_label(colors.warning, "Drive price unavailable");
                                 }
                                 egui::CollapsingHeader::new("Override drive price")
                                     .default_open(price.has_override())
@@ -1118,7 +1159,7 @@ impl Desktop {
                         }
                         if install.error {
                             ui.colored_label(
-                                WARNING,
+                                colors.warning,
                                 "Some files or folders were unavailable. Check paths and permissions.",
                             );
                         }
@@ -1162,7 +1203,7 @@ impl Desktop {
                 if app.storage.bytes.is_some() && app.combined.value.is_some() {
                     ui.add_space(10.);
                     egui::Frame::new()
-                        .stroke((1.5, INK))
+                        .stroke((1.5, colors.outline))
                         .corner_radius(10)
                         .inner_margin(egui::Margin::symmetric(12, 8))
                         .show(ui, |ui| {
@@ -1170,7 +1211,7 @@ impl Desktop {
                             ui.horizontal(|ui| {
                                 ui.strong("Live + storage");
                                 if app.combined.partial {
-                                    ui.colored_label(WARNING, "Partial");
+                                    ui.colored_label(colors.warning, "Partial");
                                 }
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),

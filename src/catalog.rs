@@ -189,6 +189,15 @@ enum Event {
     Fetched(Response),
 }
 
+/// Where the app keeps its price cache and settings.
+pub fn data_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let root = std::env::home_dir().map(|home| home.join("Library/Application Support"));
+    root.map(|p| p.join("CtrlAltDebt"))
+}
+
 pub struct Lookup {
     hardware: Vec<Hardware>,
     path: PathBuf,
@@ -198,12 +207,8 @@ pub struct Lookup {
 
 impl Lookup {
     pub fn new(ctx: &egui::Context) -> Self {
-        #[cfg(windows)]
-        let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-        #[cfg(target_os = "macos")]
-        let root = std::env::home_dir().map(|home| home.join("Library/Application Support"));
-        let path = root
-            .map(|p| p.join("CtrlAltDebt/us-prices.json"))
+        let path = data_dir()
+            .map(|p| p.join("us-prices.json"))
             .unwrap_or_default();
         let mut lookup = Self {
             hardware: vec![],
