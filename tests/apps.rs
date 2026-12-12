@@ -1,4 +1,4 @@
-use ctrl_alt_debt::{Monitor, Origin, Reading};
+use ctrl_alt_debt::{Footprint, Monitor, Origin, Reading};
 use std::time::Duration;
 
 fn process(pid: u32, path: &str, cpu_ms: u64, mb: u64) -> Reading {
@@ -125,4 +125,88 @@ fn staggered_helpers_share_one_cpu_window() {
     let app = &monitor.apps()[0];
     assert_eq!(app.usage.cpu_usd, Some(400.0));
     assert_eq!(app.processes[1].usage.cpu_usd, Some(80.0));
+}
+
+#[test]
+fn cached_install_bytes_are_repriced_per_drive_before_rounding() {
+    let mut monitor = Monitor::new(1);
+    monitor.set_prices("", "1");
+    let sample = || vec![process(1, "/A.app/Contents/A", 0, 4)];
+    monitor.sample(Duration::ZERO, sample());
+    assert_eq!(monitor.apps()[0].storage.value, None);
+    monitor.set_footprint(
+        "/A.app",
+        Footprint {
+            drives: [("SSD".into(), 20_000_000), ("HDD".into(), 80_000_000)].into(),
+            incomplete: false,
+        },
+    );
+    monitor.set_drive_price("SSD", "100", "500");
+    monitor.set_drive_price("HDD", "50", "1000");
+    monitor.sample(Duration::from_secs(1), sample());
+    let app = &monitor.apps()[0];
+    assert_eq!(app.storage.bytes, Some(100_000_000));
+    assert_eq!(format!("{:.3}", app.storage.value.unwrap()), "0.008");
+    assert_eq!(format!("{:.3}", app.combined.value.unwrap()), "0.012");
+    monitor.set_drive_price("HDD", "50", "0");
+    assert!(monitor.apps()[0].storage.partial);
+    assert_eq!(monitor.apps()[0].storage.value, Some(0.004));
+}
+
+#[test]
+fn completeness_depends_on_the_active_sort() {
+    use ctrl_alt_debt::Ranking;
+    let mut monitor = Monitor::new(1);
+    monitor.set_prices("", "10");
+    monitor.sample(
+        Duration::ZERO,
+        vec![
+            process(1, "/A.app/Contents/A", 0, 9000),
+            process(2, "/B.app/Contents/B", 0, 50),
+            process(3, "/C.app/Contents/C", 0, 500),
+        ],
+    );
+    monitor.set_drive_price("SSD", "100", "100");
+    for (id, bytes, incomplete) in [("/A.app", 50_000_000_000, true), ("/B.app", 0, false)] {
+        monitor.set_footprint(
+            id,
+            Footprint {
+                drives: [("SSD".into(), bytes)].into(),
+                incomplete,
+            },
+        );
+    }
+    let order = |m: &Monitor| m.apps().iter().map(|a| a.name.as_str()).collect::<String>();
+    assert_eq!(order(&monitor), "ACB");
+    monitor.set_ranking(Ranking::Storage);
+    assert_eq!(order(&monitor), "BAC");
+    monitor.set_ranking(Ranking::Combined);
+    assert_eq!(order(&monitor), "BAC");
+    assert!(monitor.apps()[2].combined.partial);
+    assert_eq!(monitor.apps()[2].combined.value, Some(5.));
+}
+
+#[test]
+fn assigned_folders_only_count_install_files_once() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("ctrl-alt-debt-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for dir in ["bin", "Saves", "Mods", "Cache", "Documents", "User Data"] {
+        fs::create_dir(root.join(dir)).unwrap();
+        fs::write(root.join(dir).join("file"), b"abc").unwrap();
+    }
+    fs::write(root.join("game.sav"), b"ignored").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("bin/file"), root.join("link")).unwrap();
+    let mut monitor = Monitor::new(1);
+    monitor.sample(Duration::ZERO, vec![process(1, "/A.app/Contents/A", 0, 1)]);
+    monitor.set_footprint(
+        "/A.app",
+        Footprint::scan(&[root.join("bin"), root.clone(), root.join("missing")]),
+    );
+    fs::remove_dir_all(root).unwrap();
+    let storage = &monitor.apps()[0].storage;
+    assert_eq!(storage.bytes, Some(3));
+    assert_eq!(storage.drives.len(), 1);
+    assert!(storage.partial);
 }

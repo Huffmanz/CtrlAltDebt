@@ -7,10 +7,12 @@ mod platform;
 #[path = "windows.rs"]
 mod platform;
 
-use ctrl_alt_debt::{App, Monitor, Reading, Row};
+use ctrl_alt_debt::{App, Footprint, Monitor, Ranking, Reading, Row};
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
 use std::{
+    collections::HashMap,
+    path::PathBuf,
     sync::mpsc::{Receiver, sync_channel},
     thread,
     time::{Duration, Instant},
@@ -19,8 +21,8 @@ use std::{
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1000., 680.])
-            .with_min_inner_size([840., 400.]),
+            .with_inner_size([1180., 720.])
+            .with_min_inner_size([1050., 480.]),
         ..Default::default()
     };
     eframe::run_native(
@@ -37,6 +39,7 @@ fn main() -> eframe::Result {
 }
 
 struct Desktop {
+    installs: HashMap<String, Install>,
     monitor: Monitor,
     snapshots: Receiver<(Duration, Vec<Reading>)>,
     cpu: String,
@@ -66,6 +69,7 @@ impl Desktop {
             }
         });
         Ok(Self {
+            installs: HashMap::new(),
             monitor,
             snapshots,
             filter: String::new(),
@@ -86,6 +90,19 @@ impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         while let Ok((time, readings)) = self.snapshots.try_recv() {
             self.monitor.sample(time, readings);
+        }
+        for (id, install) in &mut self.installs {
+            if let Some(rx) = &install.scan {
+                match rx.try_recv() {
+                    Ok(result) => {
+                        install.error = result.incomplete || result.drives.is_empty();
+                        self.monitor.set_footprint(id, result);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => continue,
+                    Err(_) => install.error = true,
+                }
+                install.scan = None;
+            }
         }
         let frame = egui::Frame::central_panel(&ctx.style()).inner_margin(20);
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
@@ -121,6 +138,9 @@ impl eframe::App for Desktop {
                 }
             });
             ui.add_space(6.);
+            if !self.system {
+                self.details(ui);
+            }
             self.table(ui);
         });
     }
@@ -177,9 +197,7 @@ impl Desktop {
             rows.extend(self.monitor.unmatched().iter().map(Item::Process));
         } else {
             let selected = self.monitor.selected();
-            if let Some(app) = selected {
-                calculations(ui, app, self.monitor.prices());
-            }
+
             for (index, app) in self.monitor.visible_apps().into_iter().enumerate() {
                 let open = selected.is_some_and(|s| s.id == app.id);
                 rows.push(Item::App(index, app, open));
@@ -199,7 +217,8 @@ impl Desktop {
         } else {
             "App / process"
         };
-        TableBuilder::new(ui)
+        let mut ranking = self.monitor.ranking();
+        let table = TableBuilder::new(ui)
             .id_salt(self.system)
             .sense(if self.system {
                 egui::Sense::hover()
@@ -214,16 +233,41 @@ impl Desktop {
             .column(Column::exact(85.))
             .column(Column::exact(110.))
             .column(Column::exact(85.))
-            .column(Column::exact(150.))
+            .column(Column::exact(134.));
+        let table = if self.system {
+            table
+        } else {
+            table
+                .column(Column::exact(134.))
+                .column(Column::exact(134.))
+        };
+        table
             .header(32., |mut header| {
                 for title in [title, "PID", "CPU", "CPU USD", "RAM", "RAM USD"] {
                     header.col(|ui| {
                         ui.strong(title);
                     });
                 }
-                header.col(|ui| {
-                    ui.colored_label(MINT, self.monitor.heading());
-                });
+                if self.system {
+                    header.col(|ui| {
+                        ui.colored_label(MINT, self.monitor.heading());
+                    });
+                } else {
+                    for (mode, label) in [
+                        (Ranking::Live, self.monitor.heading()),
+                        (Ranking::Storage, "Storage"),
+                        (Ranking::Combined, "Combined"),
+                    ] {
+                        header.col(|ui| {
+                            let text = if ranking == mode {
+                                format!("{label} ▼")
+                            } else {
+                                label.into()
+                            };
+                            ui.selectable_value(&mut ranking, mode, text);
+                        });
+                    }
+                }
             })
             .body(|body| {
                 body.rows(26., rows.len(), |mut line| {
@@ -270,17 +314,11 @@ impl Desktop {
                     line.col(|ui| {
                         ui.monospace(usd(usage.ram_usd));
                     });
-                    line.col(|ui| {
-                        ui.label(
-                            RichText::new(usd(usage.value))
-                                .monospace()
-                                .color(MINT)
-                                .strong(),
-                        );
-                        if usage.partial {
-                            ui.colored_label(Color32::LIGHT_YELLOW, "Partial");
-                        }
-                    });
+                    line.col(|ui| amount(ui, usage.value, usage.partial));
+                    if let Item::App(_, app, _) = rows[line.index()] {
+                        line.col(|ui| amount(ui, app.storage.value, app.storage.partial));
+                        line.col(|ui| amount(ui, app.combined.value, app.combined.partial));
+                    }
                     if let Item::App(index, _, _) = rows[line.index()]
                         && line.response().clicked()
                     {
@@ -288,8 +326,133 @@ impl Desktop {
                     }
                 })
             });
+        if ranking != self.monitor.ranking() {
+            self.monitor.set_ranking(ranking);
+        }
         if let Some(index) = clicked {
             self.monitor.toggle(index);
         }
+    }
+}
+
+#[derive(Default)]
+struct Install {
+    paths: String,
+    scan: Option<Receiver<Footprint>>,
+    error: bool,
+}
+
+impl Desktop {
+    fn details(&mut self, ui: &mut egui::Ui) {
+        let Some(app) = self.monitor.selected() else {
+            return;
+        };
+        let install = self.installs.entry(app.id.clone()).or_default();
+        let mut edit = None;
+        let mut clear = false;
+        egui::ScrollArea::vertical()
+            .id_salt("details")
+            .max_height(ui.available_height() * 0.55)
+            .show(ui, |ui| {
+                calculations(ui, app, self.monitor.prices());
+                let size = app.storage.bytes.map_or_else(
+                    || "—".into(),
+                    |b| format!("{b} bytes ({:.4} GB)", b as f64 / 1e9),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(format!("Installation   {size}"));
+                    amount(ui, app.storage.value, app.storage.partial);
+                    ui.label("Combined");
+                    amount(ui, app.combined.value, app.combined.partial);
+                });
+                for part in &app.storage.drives {
+                    let mut price = self
+                        .monitor
+                        .drive_price(&part.drive)
+                        .cloned()
+                        .unwrap_or_default();
+                    ui.push_id(&part.drive, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(&part.drive);
+                            ui.label(format!("{} bytes  ·  Drive $", part.bytes));
+                            let cost = ui.add(
+                                egui::TextEdit::singleline(&mut price.usd)
+                                    .desired_width(70.)
+                                    .hint_text("USD"),
+                            );
+                            ui.label("capacity");
+                            let capacity = ui.add(
+                                egui::TextEdit::singleline(&mut price.capacity_gb)
+                                    .desired_width(70.)
+                                    .hint_text("GB"),
+                            );
+                            ui.label(format!("GB  =  {}", usd(part.value)));
+                            if cost.changed() || capacity.changed() {
+                                edit = Some((part.drive.clone(), price));
+                            }
+                        })
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Install folders");
+                    ui.add_enabled(
+                        install.scan.is_none(),
+                        egui::TextEdit::multiline(&mut install.paths)
+                            .desired_rows(2)
+                            .desired_width(400.)
+                            .hint_text("Paste one absolute folder path per line"),
+                    );
+                    if install.scan.is_some() {
+                        ui.spinner();
+                        ui.label("Scanning…");
+                    } else {
+                        let roots: Vec<PathBuf> = install
+                            .paths
+                            .lines()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(PathBuf::from)
+                            .collect();
+                        let valid = !roots.is_empty() && roots.iter().all(|p| p.is_absolute());
+                        if ui
+                            .add_enabled(valid, egui::Button::new("Assign & scan"))
+                            .clicked()
+                        {
+                            let (tx, rx) = sync_channel(1);
+                            install.scan = Some(rx);
+                            let ctx = ui.ctx().clone();
+                            thread::spawn(move || {
+                                let _ = tx.send(Footprint::scan(&roots));
+                                ctx.request_repaint();
+                            });
+                        }
+                        if ui.button("Clear").clicked() {
+                            *install = Install::default();
+                            clear = true;
+                        }
+                    }
+                });
+                if install.error {
+                    ui.colored_label(
+                        Color32::LIGHT_YELLOW,
+                        "Some files or folders were unavailable. Check paths and permissions.",
+                    );
+                }
+            });
+        if clear {
+            let id = app.id.clone();
+            self.monitor.set_footprint(&id, Footprint::default());
+        }
+        if let Some((drive, price)) = edit {
+            self.monitor
+                .set_drive_price(&drive, &price.usd, &price.capacity_gb);
+        }
+    }
+}
+
+fn amount(ui: &mut egui::Ui, value: Option<f64>, partial: bool) {
+    ui.label(RichText::new(usd(value)).monospace().color(MINT).strong());
+    if partial && value.is_some() {
+        ui.colored_label(Color32::LIGHT_YELLOW, "Partial");
     }
 }
