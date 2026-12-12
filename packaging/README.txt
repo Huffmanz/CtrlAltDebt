@@ -10,7 +10,7 @@ macOS (Apple silicon)
   notarized. If macOS blocks it, open System Settings > Privacy & Security
   and choose Open Anyway, then open the app again.
 
-Windows (x64, Windows 10 or later)
+Windows (x64, Windows 10 version 1803 or later)
   Extract the folder and run Ctrl Alt Debt.exe. The build is not signed. If
   SmartScreen appears, choose More info > Run anyway. A graphics driver with
   OpenGL 2.0 or later is required.
